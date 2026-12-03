@@ -1,6 +1,6 @@
 {
 	"name": "@drupflare/durabledb",
-	"version": "0.1.4",
+	"version": "1.0.0",
 	"type": "module",
 	"description": "A codec that encodes the real platform limits of Cloudflare Durable Object SQLite: 100 bound parameters, a 50-byte LIKE pattern, and lossy integers above 2^53.",
 	"license": "MIT",
@@ -30,19 +30,19 @@
 		"prepare": "husky"
 	},
 	"dependencies": {
-		"@drupflare/cartridge": "^0.2.0 || ^0.3.0"
+		"@drupflare/cartridge": "^1.0.0"
 	},
 	"devDependencies": {
-		"@cloudflare/workers-types": "^5.20260829.1",
-		"@vitest/coverage-v8": "^4.1.11",
+		"@cloudflare/workers-types": "^5.20261202.1",
+		"@vitest/coverage-v8": "^5.1.2",
 		"husky": "^9.1.7",
-		"lint-staged": "^17.4.1",
-		"prettier": "^3.9.6",
+		"lint-staged": "^17.6.3",
+		"prettier": "^3.10.2",
 		"prettier-plugin-organize-imports": "^4.3.0",
-		"prettier-plugin-sh": "^0.20.0",
+		"prettier-plugin-sh": "^0.20.2",
 		"typedoc": "^0.28.20",
-		"typescript": "^5.9.3",
-		"vitest": "^4.1.11"
+		"typescript": "^7.0.2",
+		"vitest": "^5.1.2"
 	},
 	"author": "Gregory Mitchell <me@gmitch215.xyz>",
 	"homepage": "https://github.com/drupflare/durabledb",
