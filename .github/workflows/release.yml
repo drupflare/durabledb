@@ -117,7 +117,7 @@ jobs:
           version: '6.0.9'
       - name: Cache the Engine Build
         if: steps.suffix.outputs.skip == 'false'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/.cache
           key: engine-6.0.9-${{ hashFiles('build/engine.sh') }}
