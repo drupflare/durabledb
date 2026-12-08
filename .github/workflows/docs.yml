@@ -26,6 +26,23 @@ jobs:
           bun-version: 'latest'
       - name: Install Dependencies
         run: bun install --frozen-lockfile
+      - name: Install tclsh
+        run: |
+          if ! command -v tclsh >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y tcl
+          fi
+      - name: Set up Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '6.0.9'
+      - name: Cache the Engine Build
+        uses: actions/cache@v4
+        with:
+          path: build/.cache
+          key: engine-6.0.9-${{ hashFiles('build/engine.sh') }}
+      - name: Build the Engine
+        run: bash build/engine.sh
       - name: Build Documentation
         run: bun run docs:build
       - name: Deploy Documentation

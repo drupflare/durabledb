@@ -15,6 +15,7 @@
 	"sideEffects": false,
 	"files": [
 		"src",
+		"engine",
 		"LICENSE",
 		"README.md"
 	],
@@ -27,6 +28,8 @@
 		"docs:serve": "typedoc --watch",
 		"prettier": "prettier --write .",
 		"prettier:check": "prettier --check .",
+		"build:engine": "bash build/engine.sh",
+		"prepack": "bash build/engine.sh",
 		"prepare": "husky"
 	},
 	"dependencies": {
@@ -34,6 +37,7 @@
 	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "^5.20261202.1",
+		"@types/node": "^26.6.11",
 		"@vitest/coverage-v8": "^5.1.2",
 		"husky": "^9.1.7",
 		"lint-staged": "^17.6.3",
@@ -41,7 +45,7 @@
 		"prettier-plugin-organize-imports": "^4.3.0",
 		"prettier-plugin-sh": "^0.20.2",
 		"typedoc": "^0.28.20",
-		"typescript": "^7.0.2",
+		"typescript": "^5.9.3",
 		"vitest": "^5.1.2"
 	},
 	"author": "Gregory Mitchell <me@gmitch215.xyz>",

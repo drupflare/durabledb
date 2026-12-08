@@ -20,3 +20,7 @@ typedoc/
 # editor and OS
 .idea/
 .DS_Store
+
+# wa-sqlite engine; built by build/engine.sh in CI, never committed
+build/.cache/
+engine/
