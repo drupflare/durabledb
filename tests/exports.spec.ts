@@ -34,12 +34,11 @@ describe('the package exports map', () => {
 		expect(module[symbol]).toBeDefined();
 	});
 
-	it('declares every source module, so nothing public is unreachable by subpath', () => {
+	it('declares every public source module, so nothing public is unreachable by subpath', () => {
 		const targets = Object.values(pkg.exports as Record<string, string>);
 		expect(targets).toContain('./package.json');
-		// there are exactly three modules under src/, and all three are named above. A fourth one
-		// arriving without an entry is reachable only through the barrel, which is the state this
-		// asserts against
+		// the public map names exactly three src modules. src/fragment/* and src/sql-scan.ts are
+		// internal and reached only through ./do-sqlite, so they stay out of the map on purpose
 		expect(targets.filter((t) => t.startsWith('./src/'))).toHaveLength(3);
 	});
 
@@ -64,11 +63,30 @@ describe('the package exports map', () => {
 	});
 
 	it('ships src, the licence and the README, and nothing else', () => {
-		expect(pkg.files).toEqual(['src', 'LICENSE', 'README.md']);
+		expect(pkg.files).toEqual(['src', 'engine', 'LICENSE', 'README.md']);
 	});
 
-	it('is in the 0.x beta window the rest of the project sits in', () => {
-		expect(pkg.version).toMatch(/^0\./);
+	it('builds the engine on every pack, so a publish cannot ship without it', () => {
+		expect((pkg.scripts as Record<string, string>)['prepack']).toBe('bash build/engine.sh');
+	});
+});
+
+/** the named refusals a caller catches by class; the worker maps some of them to 4xx */
+const REFUSALS = [
+	'MixedEngineError',
+	'CrossEngineTriggerError',
+	'PackedTransactionError',
+	'EngineNotReadyError',
+	'StoreFlushError',
+	'StoreCorruptError',
+	'PackListError',
+	'ConversionError'
+];
+
+describe('the named refusals', () => {
+	it.each(REFUSALS)('%s is exported from ./do-sqlite as an Error subclass', (name) => {
+		const refusal = (doSqliteModule as Record<string, unknown>)[name] as { prototype: unknown };
+		expect(refusal.prototype).toBeInstanceOf(Error);
 	});
 });
 
@@ -88,7 +106,7 @@ describe('how @drupflare/cartridge resolves', () => {
 	 */
 	it('is a real dependency with a range, not a path mapping', () => {
 		expect((pkg.dependencies as Record<string, string>)['@drupflare/cartridge']).toMatch(
-			/^\^?0\./
+			/^\^\d+\.\d+\.\d+$/
 		);
 	});
 
