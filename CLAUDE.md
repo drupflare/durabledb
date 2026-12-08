@@ -1,107 +1,105 @@
 # durabledb
 
-A host for **Cloudflare Durable Object SQLite** that encodes the platform's real limits, plus the
-codec that makes values survive the round trip. Extracted from `drupflare/worker`, where it backs a
-Drupal 11 database driver, but nothing here is Drupal-specific.
+A host for Cloudflare Durable Object SQLite that enforces the platform's real limits, plus the codec
+that keeps values intact across the PHP boundary. It backs the Drupal 11 driver in `drupflare/worker`,
+and nothing in this repo is Drupal-specific.
 
-## Status
+Evidence for every limit and every packed-mode figure is in `TECHNICAL_REPORT.md`. Design history is in
+`~/.claude/plans/durabledb-v1-*.md`. Do not copy numbers from either into code comments or tests.
 
-**Published** at `@drupflare/durabledb@0.1.3`, and **green**. `bun run typecheck` is clean and the
-suite reports **124 assertions passing** at a measured **99.61% of statements**, 94.24% of branches.
-The release sequence is maintainer-only.
+## Commands
 
-**`release.yml` publishes to npm and to GitHub Packages, and the GitHub half used to fail silently.**
-`setup-node` writes ONE host-scoped credential line, `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}`,
-and npm matches `_authToken` by registry host. So `npm publish --registry https://npm.pkg.github.com`
-carried no credential no matter what `NODE_AUTH_TOKEN` was set to in that step's `env`, and the result
-was swallowed by a `||` that reported every failure as "most likely already present" and exited 0.
-There is now a second `setup-node` with `registry-url: https://npm.pkg.github.com` and
-`scope: '@drupflare'`, an existence check symmetric with the npm one, and a bare `npm publish` that is
-allowed to fail the job. **Never route a publish at another registry with `--registry` alone**; give
-that host its own `setup-node`, and never wrap a publish in `||`. `drupflare/cartridge` carries the
-same fix.
-
-The old blocker is closed. `src/do-sqlite.ts:1-2` used to import a bare `cartridge` specifier that
-resolved to nothing, which cost 2 `TS2307` errors and blocked the whole `do-sqlite` spec. It now
-imports two SUBPATHS of the real package name:
-
-```ts
-import { Gate } from '@drupflare/cartridge/gate';
-import { withMask } from '@drupflare/cartridge/mask';
+```sh
+bun run build:engine # bash build/engine.sh; needs emcc 6.0.9 and tclsh on PATH
+bun run typecheck
+bun run test
+bun run test:coverage
 ```
 
-**Only those two, never the root entry**, and the reason is a real constraint rather than taste: the
-root pulls `lazy-fs.ts`, which imports `fflate`, and `fflate` is not a dependency here. `./gate`
-(`serialize.ts`) and `./mask` (`mask.ts`) import nothing at all.
+Typecheck, tests and typedoc all need the engine built first. Run the gate, and do not quote counts in
+docs or commit messages. They go stale.
 
-**The dependency comes from npm, and the path mappings that used to supply it are gone.**
-`package.json` declares `"@drupflare/cartridge": "^0.2.0"` under `dependencies`; `tsconfig.json` has no
-`paths` and `vitest.config.ts` has no `resolve.alias`. Two specs in `tests/exports.spec.ts` hold that
-down -- one that the range is real, one that neither build config mentions `../cartridge` -- so this
-does not need re-deriving from the files.
+## Layout
 
-**Why it is pinned rather than left to convention: an alias silently wins over `node_modules`.** A
-stale one leaves this repo typechecked and tested against whatever happens to be in a sibling
-directory, and in CI, where the sibling does not exist, the mapping falls through and the two lanes
-agree again -- which makes the divergence a property of the machine rather than of the code. The
-version range plus renovate is the drift mechanism now: a cartridge release opens a bump PR and this
-repo's gate runs against the new version before it merges.
+- `src/index.ts`: re-exports `codec` and `do-sqlite`.
+- `src/codec.ts`: `encode`, `decode`, `codecGuard`, `PHP_CODEC`. Imports nothing.
+- `src/do-sqlite.ts`: `SiteDurableObject`, `toPositional`, `bindable`, `execSql`, `execTxn`.
+- `src/sql-scan.ts`: tokenizer shared by `toPositional` and the packed-mode router.
+- `src/fragment/engine.ts`: synchronous binding over the wa-sqlite build in `engine/`.
+- `src/fragment/engine-glue.d.ts`: types for the emscripten glue.
+- `src/fragment/wasm.ts`: imports `engine/wa-sqlite.wasm`.
+- `src/fragment/store.ts`: `PageStore`. Base fragments, log ring, folds, spills, segment deflate and memo.
+- `src/fragment/vfs.ts`: `PageVfs`. The JavaScript VFS the engine opens over the store.
+- `src/fragment/route.ts`: pack-list parsing, identifier routing, `MixedEngineError`, `CrossEngineTriggerError`.
+- `src/fragment/runtime.ts`: `FragmentRuntime`. The facade, the ctx proxy, transaction brackets, flush points, route cache, `/__stats` fields.
+- `src/fragment/convert.ts`: forward, reverse and unlist passes; the R2 snapshot stream.
+- `src/fragment/shadow.ts`: shadow mirror and its comparison.
 
-`codec.ts` and `do-sqlite.ts` also still exist in `drupflare/worker`, with **no sync check between
-the two copies**. In the parent project that exact shape of duplication went silently stale twice.
-Decide the direction of truth before editing either side.
+Tests: `tests/codec.spec.ts`, `tests/do-sqlite.spec.ts`, `tests/exports.spec.ts` (pins the `exports`, `files`
+and `sideEffects` map and the cartridge range), `tests/fragment.spec.ts` (the packed-mode domain, one file).
 
-## The spec that arrived from cartridge
+## Hard Rules
 
-The last describe in `tests/do-sqlite.spec.ts` - "the wiring: the SQL bridge in src/do-sqlite.ts" -
-was parked in `cartridge/tests/_needs-rewrite/` because it asserts on
-`SiteDurableObject.prototype.installBridge` AND cartridge's mask singleton at once, and the specifier
-did not resolve. It is folded into the existing spec rather than given its own
-`do-sqlite-bridge.spec.ts`: one domain, one spec file. **Its assertions are unchanged from the parked
-copy** - only the import specifier moved, from the root entry to `@drupflare/cartridge/mask`. Do not
-weaken it; the original still runs in `worker/tests/unit/runtime/mask.spec.ts`.
+- **Never widen a limit because a test passes.** Limits were measured on a deployed object. To challenge one,
+  re-measure on a deployed worker and report it. Do not relax the guard.
+- **The codec round-trips.** A value `decode` can produce must be one `encode` can produce.
+- **Fail with a named refusal, never a silent truncation.** Refusals use named error classes.
+- **`./codec` imports nothing.** It is a subpath so a consumer can take the codec without cartridge. The
+  first import added to `src/codec.ts` breaks that silently, since nothing here resolves the map.
+- **Cartridge: only the `/gate` and `/mask` subpaths.** Never the root entry, which pulls `fflate` through
+  `lazy-fs.ts`, and `fflate` is not a dependency here.
+- **No alias for cartridge.** `tsconfig.json` has no `paths` and `vitest.config.ts` has no `resolve.alias`.
+  An alias silently wins over `node_modules`, and CI would then disagree with local runs. Renovate bumps
+  the `^1.0.0` range, and the gate runs against the new version.
+- **Never route a publish at another registry with `--registry` alone.** Give each registry host its own
+  `setup-node` step. Never wrap a publish in `||`. `release.yml` follows this for npm and GitHub Packages.
+- **Two copies with no sync check.** `src/codec.ts` and `src/do-sqlite.ts` also exist in `drupflare/worker`.
+  Decide which copy is the source before editing either.
 
-## The limits, all measured, each one broke something real
+## Packed-Mode Invariants
 
-| limit                          | value                |
-| ------------------------------ | -------------------- |
-| bound parameters per statement | **100**              |
-| LIKE / GLOB pattern length     | **50 bytes**         |
-| bytes per record               | **2,199,995**        |
-| statement text                 | **100,000 chars**    |
-| integer reads                  | **lossy above 2^53** |
+Do not break these when changing `src/fragment/*`.
 
-These are not conservative guesses. The 100-parameter ceiling broke the cache write path. The 50-byte
-LIKE ceiling binds **plain `LIKE`**, not just `GLOB`. Integers above 2^53 come back wrong rather than
-erroring, which is the worst failure shape available and is why the codec exists at all.
+- **Committed position and pending spill.** Segments at or above the `pending` marker belong to an uncommitted
+  transaction. `open()` ignores them. `#promote()` (store.ts:524) clears the marker when the spilled segments
+  join the image at the next flush.
+- **Folds stop below the pending position.** `store.ts` sets `#folded` to `pendingFrom - 1`. A fold never
+  touches pending segments. A spill that needs a slot still held by a pending segment throws `StoreSpillError`.
+- **`__ddb_*` is always native.** Routing, pack-list parsing and conversion all enforce it. `DURABLEDB_PACK`
+  cannot list a `__ddb_` name.
+- **The mode row is written at store creation.** Forward conversion reads `mode` and `format` from `__ddb_meta`
+  to decide whether a store exists.
+- **Route cache invalidation.** The 512-entry cache in `runtime.ts` is cleared in `#drop()` and
+  `#refreshSchema()`. Any change to the catalog must reach one of those.
+- **Nested frames restore, they do not drop.** A nested rollback after store writes calls `PageStore.restore(mark)`
+  after the native rollback, not before it. Flush the engine's dirty pages (`cacheflush`) before the nested
+  savepoint opens. The outermost frame and shadow mode still drop the packed side.
+- **Shadow mode answers from native.** The mirror observes and compares. It never returns a result to the caller.
 
-**"There is no smaller unit than a row" is false.** Three 520 KB rows each overran the record cap and
-looked indivisible; SQLite builds a value across statements with `col = col || ?`. That was this
-project's own unverified claim, believed for a while.
+## Engine Build
 
-## Rules
-
-- **Never widen a limit because a test passes.** These came from a deployed object. If you think one
-  is wrong, re-measure on a deployed worker and say so; do not relax a guard.
-- The codec's encode/decode must round-trip. A codec that can decode a type it cannot encode is a bug
-  to fix, not a test to skip.
-- Fail with a **named** refusal rather than truncating. A silently truncated value is indistinguishable
-  from correct output until much later.
-- **`./codec` must keep importing nothing.** It is a subpath so a consumer can take the codec without
-  installing cartridge; the first import added to `src/codec.ts` withdraws that promise silently, since
-  nothing in this repo resolves the map. `tests/exports.spec.ts` pins the map, `files` and
-  `sideEffects`; the import graph is checked against a real install as part of the release checks.
+- emsdk is pinned to 6.0.9 in every workflow. The flags in `build/engine.sh` were checked on that version only.
+  A version bump needs a rebuild and a check of the exports and the init path. The cache key carries the emsdk version.
+- `WASM_ASYNC_COMPILATION=0` breaks the factory on 6.0.9. It returns a Promise, so a call before the await throws.
+- `USE_ES6_IMPORT_META=0` is rejected by 6.0.9. Do not add it.
+- Initial memory is 1 MiB. At 512 KiB, `wasm-ld` fails to link.
+- `PRAGMA locking_mode=EXCLUSIVE` is required for speed. The store opens with `journal_mode=MEMORY`.
+- `engine/` and `build/.cache/` are gitignored. CI builds the engine before typecheck, tests, coverage and typedoc.
+  `prepack` builds it before every publish.
 
 ## Conventions
 
 - `bunx`, never `npx`.
-- Imports use a `.js` specifier even for `.ts` files. bun resolves this; `node` does not.
-- One runtime dependency, once it can be declared: `@drupflare/cartridge`, and only its `/gate` and
-  `/mask` subpaths. Never the root entry, which pulls `fflate` through `lazy-fs.ts`.
-- Comments: lowercase, terse, one line, no trailing period, only where the WHY is non-obvious.
+- Imports use a `.js` specifier even for `.ts` files.
+- Comments are lowercase, one line, no trailing period, and only where the reason is not obvious.
+- Tests are deterministic and fast. No hardcoded performance thresholds.
+- Specs that need node APIs start with `/// <reference types="node" />`.
+- Every new convenience gets a test and a doc.
 
-## Measurement discipline inherited from the parent project
+## Measurement
 
-An absolute CPU figure on Cloudflare comes only from `cpuTime` in `wrangler tail` on a **deployed**
-worker. `Date.now()` inside the isolate returns 0 on the edge. `wrangler tail` silently omits
-`durableObject` events unless asked, so an empty tail proves nothing.
+- An absolute CPU figure on Cloudflare comes only from `cpuTime` in `wrangler tail` on a deployed worker.
+- `Date.now()` returns 0 inside the isolate on the edge. Deployed timers do not advance during synchronous code,
+  so per-op figures are bulk loops, `(time for n - time for 0) / n`.
+- `wrangler tail` omits `durableObject` events unless asked, so an empty tail proves nothing.
+- Local (workerd or Node) figures understate deployed ones. Say which environment a figure came from.

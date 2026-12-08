@@ -4,6 +4,7 @@
 	"out": "typedoc",
 	"name": "@drupflare/durabledb",
 	"readme": "README.md",
+	"projectDocuments": ["ADVANCED_USAGE.md", "TECHNICAL_REPORT.md"],
 	"includeVersion": true,
 	"excludeInternal": true,
 	"excludePrivate": true,

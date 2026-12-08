@@ -7,11 +7,12 @@
 [![codecov](https://codecov.io/gh/drupflare/durabledb/branch/master/graph/badge.svg)](https://codecov.io/gh/drupflare/durabledb)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**A `ctx.storage.sql` host and a value codec that encode what the platform actually does, not
-what SQLite documents.** `ctx.storage.sql` caps a statement at 100 bound parameters where
-local PDO allows 32,766, refuses a `LIKE` pattern over 50 bytes, has **no named parameters
-at all**, and reads integers above **2^53** lossily. Every one of those is a measured refusal
-from a deployed object, and every one has produced a defect that a local SQLite passed.
+**A `ctx.storage.sql` host and a value codec for Cloudflare Durable Object SQLite.** The platform
+refuses some statements that SQLite accepts, and it returns some wide integers wrong without an
+error. durabledb turns each of those cases into a named refusal and gives you a codec that keeps
+values intact across the PHP boundary. An opt-in packed mode also reduces the number of billed rows.
+The measurements behind each figure are in [TECHNICAL_REPORT.md](TECHNICAL_REPORT.md), and the
+packed mode recipes are in [ADVANCED_USAGE.md](ADVANCED_USAGE.md).
 
 ---
 
@@ -19,9 +20,11 @@ from a deployed object, and every one has produced a defect that a local SQLite 
 
 - [Why](#-why)
 - [Install](#-install)
+- [Quick Start](#-quick-start)
 - [Limits](#-limits)
 - [Codec](#-codec)
 - [Bridge Contract](#-bridge-contract)
+- [Packed Mode](#-packed-mode)
 - [API](#-api)
 - [Testing](#-testing)
 - [Related Repositories](#-related-repositories)
@@ -31,16 +34,15 @@ from a deployed object, and every one has produced a defect that a local SQLite 
 
 ## 🎯 Why
 
-A Durable Object's SQLite is a genuinely good home for a small database: strongly consistent,
-in the same isolate as the code, and synchronous to read so blocking callers compose with it.
-Then you write against it as though it were SQLite and it refuses things SQLite does not.
+A Durable Object's SQLite database is strongly consistent, lives in the same isolate as your code,
+and reads synchronously. It also refuses some things that SQLite accepts. The refusals are not
+listed in one place and cannot be tuned. They also fail in different ways: a thrown error for a
+bound-parameter count, and a wrong number for a wide integer. A wrong value looks like a correct one
+until much later.
 
-The refusals are not documented as a set, they are not tunable, and each one fails in a
-different register: a thrown error for the parameter cap, a **silently wrong number** for a
-wide integer. A value that comes back wrong rather than erroring cannot be told apart from correct
-output until much later.
-
-So the limits live in code, as named constants and named refusals, with a test per limit.
+durabledb keeps each limit in code as a named constant or a named refusal, with a test for it. A
+local SQLite accepts every case in the [Limits](#-limits) table, so a local test suite cannot find
+these failures on its own.
 
 ---
 
@@ -50,66 +52,122 @@ So the limits live in code, as named constants and named refusals, with a test p
 bun add @drupflare/durabledb
 ```
 
-Three entry points, and the split is not cosmetic:
+| Import                           | Exports                                         | Imports `@drupflare/cartridge` |
+| -------------------------------- | ----------------------------------------------- | ------------------------------ |
+| `@drupflare/durabledb`           | everything below                                | yes                            |
+| `@drupflare/durabledb/codec`     | `encode`, `decode`, `codecGuard`, `PHP_CODEC`   | no                             |
+| `@drupflare/durabledb/do-sqlite` | `SiteDurableObject`, `toPositional`, `bindable` | yes                            |
 
-| Import                           | Gives you                                       | Needs `@drupflare/cartridge` |
-| -------------------------------- | ----------------------------------------------- | ---------------------------- |
-| `@drupflare/durabledb`           | everything below                                | **yes**                      |
-| `@drupflare/durabledb/codec`     | `encode`, `decode`, `codecGuard`, `PHP_CODEC`   | no                           |
-| `@drupflare/durabledb/do-sqlite` | `SiteDurableObject`, `toPositional`, `bindable` | **yes**                      |
+The codec entry does not import `@drupflare/cartridge`, so a bundle that uses only the codec does
+not include it. The `exports` map is the whole public surface. Deep imports such as
+`@drupflare/durabledb/src/codec.ts` do not resolve.
 
-`src/do-sqlite.ts` imports `@drupflare/cartridge/gate` and `/mask`; `src/codec.ts` imports nothing at
-all, so a consumer that only needs the codec pays for no dependency. There is no deep import: the
-`exports` map is the whole surface, and `@drupflare/durabledb/src/codec.ts` is refused by the
-resolver.
+---
+
+## 🚀 Quick Start
+
+### Subclass the Durable Object
+
+`SiteDurableObject` is the Durable Object base class. Subclass it, export the class from your Worker
+entry point, and bind it in `wrangler.jsonc`:
+
+```ts
+import { SiteDurableObject } from '@drupflare/durabledb/do-sqlite';
+
+export class Site extends SiteDurableObject {
+  nodeTitle(id: number): string | undefined {
+    const { rows } = this.execSql('SELECT title FROM node WHERE id = :id', { id });
+    return rows[0]?.title as string | undefined;
+  }
+}
+```
+
+```jsonc
+{
+  "durable_objects": {
+    "bindings": [{ "name": "SITE", "class_name": "Site" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Site"] }]
+}
+```
+
+`execSql` is synchronous, as the platform SQL API is. It accepts named parameters (`:id` with a
+`{ id }` map) or a positional array.
+
+### Run a Transaction
+
+`execTxn` replays a list of statements inside one `transactionSync` and optionally runs one read
+inside the same transaction:
+
+```ts
+addNode(title: string) {
+	const result = this.execTxn({
+		statements: [
+			{ sql: 'INSERT INTO node (title) VALUES (:title)', params: { title } },
+			{ sql: 'UPDATE site SET node_count = node_count + 1 WHERE id = 1' }
+		],
+		read: { sql: 'SELECT COUNT(*) AS n FROM node' }
+	});
+	if (!result.ok) throw new Error(result.error);
+	return result.readResult;
+}
+```
+
+### Convert Named Parameters
+
+Use `toPositional` when a caller needs the positional form itself:
+
+```ts
+import { toPositional } from '@drupflare/durabledb/do-sqlite';
+
+const { text, values } = toPositional('SELECT * FROM node WHERE id = :id AND title = :title', {
+  id: 7,
+  title: 'About'
+});
+// text: 'SELECT * FROM node WHERE id = ? AND title = ?'
+// values: [7, 'About']
+```
+
+### Encode Values
+
+`encode` produces a JSON-safe value. `decode` reverses it exactly:
+
+```ts
+import { decode, encode } from '@drupflare/durabledb/codec';
+
+const wire = encode({ id: 1780000000000, seen: new Date(0) });
+const original = decode(wire);
+```
 
 ---
 
 ## 🧱 Limits
 
-Each one broke something real. None is a conservative guess.
+Each value below is measured on a deployed Durable Object. The method is in
+[TECHNICAL_REPORT.md](TECHNICAL_REPORT.md).
 
-| Limit                          | Value                | What it broke                                                           |
-| ------------------------------ | -------------------- | ----------------------------------------------------------------------- |
-| bound parameters per statement | **100**              | the cache write path; a cold `cache_discovery` set needed 574           |
-| `LIKE` / `GLOB` pattern length | **50 bytes**         | binds **plain `LIKE`**, not only `GLOB`, so it is invisible to a caller |
-| bytes per record               | **2,199,995**        | a heap snapshot row                                                     |
-| statement text                 | **100,000 chars**    | a chunked DDL replay                                                    |
-| integer reads                  | **lossy above 2^53** | wrote `9007199254740993`, read back `9007199254740992`                  |
-| named parameters               | **none exist**       | every Drupal query; `toPositional()` converts them                      |
-
-Two carry a further consequence:
-
-**Writing a wide integer is exact; reading one is not.** `ctx.storage.sql` hands INTEGER columns
-back as JS doubles, so the precision is gone before any consumer can see it. `CAST(col AS TEXT)`
-returns every digit, so the storage is fine; the loss is in the cursor. `UnreadableIntegerError`
-exists to make that a refusal rather than a wrong answer.
-
-**"There is no smaller unit than a row" is false**, and it was this project's own unverified
-claim, believed for a while. Three 520 KB rows each overran the record cap and looked
-indivisible; SQLite builds a value across statements with `col = col || ?`.
+| Limit                          | Value                | What it means for a caller                                                                                  |
+| ------------------------------ | -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| bound parameters per statement | **100**              | A statement with more bindings fails. Split large batches.                                                  |
+| `LIKE` / `GLOB` pattern length | **50 bytes**         | Longer patterns fail, for plain `LIKE` as well as `GLOB`.                                                   |
+| bytes per record               | **2,199,995**        | A larger record fails. A large value can still be written in pieces with `col = col \|\| ?`.                |
+| statement text                 | **100,000 chars**    | A longer statement fails. Split long DDL into several statements.                                           |
+| integer reads                  | **lossy above 2^53** | Reads round above 2^53. Store wide integers as TEXT, or read them with `CAST(col AS TEXT)`.                 |
+| named parameters               | **none**             | The platform takes positional parameters only. `execSql` and `toPositional()` convert `:name` placeholders. |
 
 > [!WARNING]
-> **Never widen a limit because a test passes.** These came from a deployed object, and a local
-> SQLite will happily accept all of them. If you think one is wrong, re-measure on a deployed
-> worker and say so. Do not relax a guard.
+> Do not widen a limit because a local test passes. A local SQLite accepts every case above. If a
+> limit looks wrong, measure it on a deployed object first.
+
+`bindable()` refuses a `BigInt` outside the safe integer range and throws `UnreadableIntegerError`.
+A JavaScript `number` above 2^53 has already lost precision before any database call sees it.
 
 ---
 
 ## 🔁 Codec
 
-The consumer runtime is a **32-bit** PHP wasm build (`PHP_INT_SIZE` is 4), so any JS number at
-or above 2^31 wraps silently on the way in. Measured: `Date.now()` arrived in PHP as
-`-397708726` instead of ~1.78e12. Two instances were found separately, a timestamp and a node
-id, and finding two separately means the class was still open.
-
-The obvious fix, stringifying anything unsafe, **is lossy in the other direction.** PHP receives
-`"1780000000000"` and cannot tell whether that was an integer too large to represent or a
-genuine string; sending it back produces a string where a number belongs, and the corruption
-reappears one hop later.
-
-So values that cannot cross natively are wrapped in a tagged envelope instead of flattened, and
-`decode()` is the exact inverse of `encode()`:
+`encode` and `decode` are exact inverses. A value that both sides represent exactly crosses without
+a wrapper. Any other value crosses in a tagged envelope:
 
 | Envelope                         | Carries                                |
 | -------------------------------- | -------------------------------------- |
@@ -119,68 +177,112 @@ So values that cannot cross natively are wrapped in a tagged envelope instead of
 | `{__t: 'b', v: '<base64>'}`      | bytes                                  |
 | `{__t: 'u'}`                     | `undefined`, which PHP has no word for |
 
-Anything representable on both sides crosses unwrapped, so the common path costs nothing.
+The PHP side runs the `long64` build: 64-bit `zend_long` on 32-bit pointers, so `PHP_INT_SIZE` is 8.
+The codec still wraps integers at the 32-bit boundary. An integer between 2^31 and 2^53 therefore
+crosses in an envelope that `long64` does not need. This costs a few bytes and keeps a 32-bit build
+working.
 
 ---
 
 ## 🔗 Bridge Contract
-
-Two entry points, and the second is the interesting one.
 
 ```ts
 execSql(sql: string, params?: SqlBindings): ExecSqlResult
 execTxn(req: TxnRequest): ExecTxnResult
 ```
 
-`execTxn` runs a list of statements inside one `ctx.storage.transactionSync()`, optionally with
-a trailing read. `commit: false` runs them, evaluates the read inside the same transaction, then
-throws a private sentinel so the runtime rolls back, and **still returns the results**, which
-is what makes a speculative row count and insert id possible.
+`execSql` returns `{ rows, rowsRead, rowsWritten, lastInsertRowid, changes }`.
 
-`ExecTxnResult` is a discriminated union rather than one shape with optionals: a
-failed replay has already been rolled back, so there are no results to read, and the
-discriminant is what stops a caller reading them anyway.
+`execTxn` runs its statements inside one `ctx.storage.transactionSync()`. With `commit: false`, it
+runs the statements, evaluates the read in the same transaction, and rolls back. It still returns
+the results, so a caller can read a speculative row count or insert id.
+
+`ExecTxnResult` is a discriminated union. A failed replay has already rolled back, so it carries an
+`error` and no results.
+
+---
+
+## 📦 Packed Mode
+
+Packed mode runs tables in a bundled SQLite engine (wa-sqlite, SQLite 3.53.0). The engine stores its
+pages as BLOB rows in the object's own storage. A write to a packed table bills one row per BLOB row
+it writes, whatever the BLOB's size. Logical rows and index entries inside the engine do not add to
+the bill.
+
+On the two fixtures measured on deployed objects, packed mode billed about 5 and 8.5 times fewer rows
+than native. Each fixture had two runs per arm. See [TECHNICAL_REPORT.md](TECHNICAL_REPORT.md).
+
+Packed mode is opt-in. Its open items are listed in [TECHNICAL_REPORT.md](TECHNICAL_REPORT.md).
+Setup and operation are in [ADVANCED_USAGE.md](ADVANCED_USAGE.md).
+
+### Environment
+
+| Variable                  | Values                    | Effect                                                                                                                                                                               |
+| ------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DURABLEDB_FRAGMENT`      | unset, `0`, `shadow`, `1` | `1` runs packed tables in the engine. Unset and `0` run native, and a packed object converts back on its next construction. `shadow` answers from native and checks the packed side. |
+| `DURABLEDB_NATIVE_PREFIX` | default `cfw_`            | Tables with this prefix stay native. `__ddb_*` is always native.                                                                                                                     |
+| `DURABLEDB_PACK`          | comma list, default empty | Host tables to run packed. Entries are exact names or `prefix*` patterns. A malformed list throws at construction, whatever the flag.                                                |
+| `DURABLEDB_SNAPSHOT`      | optional R2 binding       | Receives a SQL dump of the native tables before a forward conversion. See [ADVANCED_USAGE.md](ADVANCED_USAGE.md#restore-a-snapshot).                                                 |
+
+Set the flag in `wrangler.jsonc`, with the `nodejs_compat` flag that segment compression needs:
+
+```jsonc
+{
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "DURABLEDB_FRAGMENT": "1"
+  }
+}
+```
+
+### Operating Packed Mode
+
+[ADVANCED_USAGE.md](ADVANCED_USAGE.md) covers the rest: choosing packed tables, reverting, restoring a
+snapshot, shadow mode, the statistics fields, the differences from native, and a guard that works in
+both modes.
+
+Keep `nodejs_compat` on while a store holds deflated segments. Reading one without zlib throws
+`StoreCorruptError`.
 
 ---
 
 ## 🔧 API
 
-| Export                                          | What it is                                                           |
-| ----------------------------------------------- | -------------------------------------------------------------------- |
-| `SiteDurableObject`                             | the Durable Object; `execSql`, `execTxn`, `installBridge`, `nowMs`   |
-| `encode` / `decode`                             | the codec, exact inverses of each other                              |
-| `codecGuard(host)`                              | wraps a host surface so every value crossing it is encoded           |
-| `PHP_CODEC`                                     | the PHP half of the codec, as source, for hosts that evaluate it     |
-| `toPositional(sql, params)`                     | rewrites named parameters, because the engine has none               |
-| `bindable(value)`                               | the one value transform `sql.exec()` needs; a JS `BigInt` is refused |
-| `UnreadableIntegerError`                        | a read above 2^53, refused rather than answered wrongly              |
-| `ExecSqlResult`                                 | `{ rows, rowsRead, rowsWritten, lastInsertRowid, changes }`          |
-| `TxnRequest` / `TxnStatement` / `ExecTxnResult` | the replay contract above                                            |
-| `SqlBindings`                                   | `unknown[] \| Record<string, unknown> \| null`                       |
+| Export                                                    | What it is                                                                    |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `SiteDurableObject`                                       | the Durable Object base class: `execSql`, `execTxn`, `installBridge`, `nowMs` |
+| `SiteEnv`                                                 | the bindings and vars the class reads; the type declares `ASSETS` as required |
+| `encode` / `decode`                                       | the codec, exact inverses of each other                                       |
+| `codecGuard(host)`                                        | wraps a host surface so every value crossing it is encoded                    |
+| `PHP_CODEC`                                               | the PHP half of the codec, as source, for hosts that evaluate it              |
+| `toPositional(sql, params)`                               | rewrites `:name` placeholders to `?` and returns `{ text, values }`           |
+| `bindable(value)`                                         | the value transform `sql.exec()` needs; refuses a `BigInt` past 2^53          |
+| `UnreadableIntegerError`                                  | a read above 2^53, refused rather than answered wrongly                       |
+| `ExecSqlResult`                                           | `{ rows, rowsRead, rowsWritten, lastInsertRowid, changes }`                   |
+| `TxnRequest` / `TxnStatement` / `ExecTxnResult`           | the transaction contract                                                      |
+| `SqlBindings`                                             | `unknown[] \| Record<string, unknown> \| null`                                |
+| `Envelope` / `Encoded` / `HostSurface` / `GuardedSurface` | codec types                                                                   |
 
 ---
 
 ## 🧪 Testing
 
 ```sh
+bun run build:engine
 bun run typecheck
-bun run test # 87 assertions across 3 specs
+bun run test
 bun run test:coverage
 ```
 
-**87 passing, 0 failed**, at a measured **61.68% statements** (`codec.ts` 82.29%, `do-sqlite.ts`
-49.69%: the Durable Object routes and `alarm()` need a real `ctx.storage.sql`, so they are covered
-in the consumer rather than here). The lane runs in **node**, not workerd, and coverage uses `provider: 'v8'`
-rather than `istanbul`. The sibling repositories split on exactly that axis: a workerd lane must use
-istanbul, because the v8 provider reads coverage off the Node inspector and attributes zero from
-inside the isolate; a node lane uses v8.
+`build:engine` compiles the packed-mode engine and needs `emcc` and `tclsh` on the path. Typecheck,
+tests and typedoc all need the engine build first.
 
 Two rules the suite is built on:
 
 - **The codec must round-trip.** A codec that can decode a type it cannot encode is a bug to fix,
   not a test to skip.
-- **Fail with a named refusal rather than truncating.** A silently truncated value cannot be told
-  apart from correct output until much later.
+- **Fail with a named refusal rather than truncating.** A truncated value cannot be told apart from
+  a correct one until much later.
 
 ---
 

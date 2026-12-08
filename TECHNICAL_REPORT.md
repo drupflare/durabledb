@@ -1,0 +1,263 @@
+# Technical Report: Packed Storage for Durable Object SQLite
+
+What `drupflare/durabledb` does, what the packed mode measured, and what it did not. Written for maintainers. Every figure carries its method and says whether it came from a deployed Durable Object, local workerd or Node. Where a lane result file does not record a date, this report does not give one.
+
+## Contents
+
+- [Executive Summary](#executive-summary)
+- [Billing Model](#billing-model)
+- [Architecture](#architecture)
+- [What Was Measured](#what-was-measured)
+- [What Was Tried and Refuted](#what-was-tried-and-refuted)
+- [Platform Limits](#platform-limits)
+- [Instrument Rules](#instrument-rules)
+- [Limits](#limits)
+
+## Executive Summary
+
+Packed mode moves a table into a SQLite engine that runs inside the Worker, and stores that engine's pages as BLOB rows. The platform bills rows written, so a change that touches many index entries costs one row per BLOB row instead of one per index entry. The measured gain is real on the two fixtures run deployed, and the sample is small.
+
+Findings, in order of how much they should change a decision:
+
+1. **The billed-row reduction is about 5x and 8.5x on two deployed fixtures.** `lagoon_cachebackend` (free plan) billed a mean of 9,039.5 rows flag off and 1,797.0 flag on, 5.03x. `simple_oauth_21` (paid plan) billed 23,945.5 off and 2,824.5 on, 8.48x. Each arm had two runs. The spread inside one arm reached 53%, so these ratios are a direction, not a precise figure.
+2. **Store geometry matters as much as the engine.** In an offline sweep of 500 events across four fixtures, a 128-slot ring with 512 KiB segments billed 7,601 rows against 9,497 for the 64-slot, 256 KiB control (-20%). Flushes over 1 MiB fell from 66 to 19. That sweep was one seed on Node and the billing rule was not checked on a deployed object.
+3. **Packing costs little per statement.** Deployed, a read through the custom engine took 2.89 us against 9.03 us for native `sql.exec` in the same run. Updates took 5.33 us against 7.65 us. Local Node overhead of the facade on a point read is within 0.3 us of raw SQLite after the route cache. An upsert costs about 1.8 to 2.0 us more.
+4. **Commit latency follows bytes, not rows.** Deployed commit latency held near 19 to 21 ms from 4 to 1,200 rows and up to a 256 KiB BLOB. It rose to 31 ms at 1 MiB and 58 ms at 2 MiB.
+5. **Keel's tables stay native.** Keel's epoch rows were about one third of a 72,674-row meter reading, not the bulk of it. Its rows are already full-size, so packing them as they are saves little. Keel is covered by the native default, and the rule that keeps `cfw_` tables native stays in place.
+6. **Packed mode is opt-in and not reviewed since its last fixes.** Two independent reviews (Q1, Q2) found critical defects before the fixes in lanes X1 to X12c. Those fixes have tests. No review has run on the final tree. The open items are in [Limits](#limits).
+
+## Billing Model
+
+The billing unit was measured with `cursor.rowsWritten` on local workerd (2026-12-06, fragmentation plan, Billing Unit table):
+
+| Statement                                        |        Rows billed |
+| ------------------------------------------------ | -----------------: |
+| INSERT of a 64 KiB, 2 MB or 8 MB BLOB            |             1 each |
+| UPDATE or upsert of a 2 MB BLOB                  |                  1 |
+| INSERT into a table with 3 indexes               |                  4 |
+| DELETE from that table                           |                  1 |
+| 10 INSERTs in a `transactionSync` that throws    | 40 counted, 0 kept |
+| `SELECT last_insert_rowid()`, `SELECT changes()` |                  0 |
+
+Writes inside a `transactionSync` that throws are still counted.
+
+The fixtures billed on deployed objects (F1, below) were read from each site's own `rowsToday` meter, from `/serve-stats` before and after each lane. The account-wide counter that `live-deploy` prints is not usable for this, because it mixes every object on the account. The local rule was not checked against deployed billing beyond those meter reads.
+
+The revision 2 plan states that index entries carried 77 to 86 percent of the native charge on its fixtures. No lane result in the record re-measures that share, so this report does not rely on it.
+
+For the certification workload, the worker's count was about 1.75 billed rows per fill on the fill side alone (`free-envelope.ts:725`). V2 counted 4 native rows per refilled page: a purge DELETE, a queue INSERT, a fill upsert and a queue DELETE. Packing the page and queue tables, with one flush per event, would bring that down. This is arithmetic on the worker's counts, not a measured result.
+
+## Architecture
+
+### Routing
+
+- A table is native if its name starts with the native prefix (default `cfw_`) and is not listed in `DURABLEDB_PACK`. Every other table is packed. `__ddb_*` is always native.
+- A statement naming tables on both sides throws `MixedEngineError` before it runs. A trigger across engines throws `CrossEngineTriggerError` (X5, option b).
+- `runtime.ts` holds a route cache of 512 entries keyed by SQL text. It is cleared in `#drop()` and `#refreshSchema()` (X14). A catalog change therefore invalidates it.
+
+### Facade and Transaction Bracket
+
+`runtime.ts` (`FragmentRuntime`) supplies a facade with the `SqlStorage` shape and a `ctx` proxy. `transactionSync` wraps the caller's callback in an engine savepoint, so a throw rolls back both sides. A nested frame that rolls back after store writes restores the store to its mark after the native rollback (X12c). Each restore re-reads the log index. The 200-seed nested fuzz had 239 inner rollbacks after a spill, and per-frame cost on packed-insert frames was +1.2 us in Node.
+
+Flush points: a microtask queued on the first dirty page; the end of a wrapped `transactionSync`; and before a native write when no engine transaction is open. The third point bills more than it needs to. Every non-SELECT native statement flushes staged pages first, so interleaved native and packed writes cost one flush each (Q2 item 7). X8 kept this rule pending a platform fact about whether one synchronous block commits as a unit.
+
+### Store
+
+`store.ts` (`PageStore`) keeps the engine's pages as rows:
+
+- `__ddb_base`: one row per fragment of 64 pages (256 KiB at the 4 KiB page size).
+- `__ddb_log`: a ring of 128 segment slots, each capped at 512 KiB. Slots are overwritten, not deleted, because a delete is billed.
+- `__ddb_meta`: mode, format, compacted position, packed table list, and a `pending` marker for uncommitted spills.
+
+Compaction folds the ring into the base fragments as it fills. Folds run incrementally in a pump bounded by `foldBytes` (2 MiB), which cut the worst flush from 203 rows and +50 MiB to 10 rows and +1 MiB (X2). A transaction whose staged pages exceed 4 MiB spills them to uncommitted segments (X10). A spilled segment holds its ring slot until commit, so a transaction whose spilled segments exceed the ring (about 64 MB at the defaults) fails with `StoreSpillError`.
+
+Segments are deflated with `deflateRawSync` at level 1 through `process.getBuiltinModule('node:zlib')`. A static import of `node:zlib` stops the Worker from starting without `nodejs_compat` (E4), so the store never uses one. A decoded-segment memo of four entries keyed by sequence number cut log reads from 12,971 to 582 at 101.9 MiB (D2), and cut forward time by 28 to 39 percent.
+
+### Engine
+
+`build/engine.sh` builds SQLite 3.53.0 through a pinned wa-sqlite commit with emcc 6.0.9. The flags are `INITIAL_MEMORY=1MB` and `DYNAMIC_EXECUTION=0`. At 512 KiB initial memory, `wasm-ld` fails, asking for 594,032 bytes. The output is `engine/wa-sqlite.mjs` and `engine/wa-sqlite.wasm` (609,245 bytes of wasm).
+
+`PRAGMA locking_mode=EXCLUSIVE` is required. Locally, the wasm read took 0.7 us with it and 5.7 us without (A1). The factory stays asynchronous under emcc 6, because `WASM_ASYNC_COMPILATION=0` breaks it. The engine starts in the constructor without blocking, and a packed statement before readiness throws `EngineNotReadyError`.
+
+The official `@sqlite.org/sqlite-wasm` was not used. It compiles wasm at runtime to install callbacks, which workerd refuses, and a rebuild would have needed a trampoline patch over roughly 25 uncovered signatures (A2). Its local select was 2.8 to 3.6 us against 1.3 to 1.5 us for wa-sqlite.
+
+`vfs.ts` (`PageVfs`) is a JavaScript VFS over the store. The journal mode is `MEMORY`. The store's oracle test reopens the store after every event.
+
+### Conversion
+
+`convert.ts` holds forward, reverse and unlist passes. Conversion runs in the constructor, inside `blockConcurrencyWhile`. Forward writes a `mode` row at store creation, so a site created with the flag on keeps its mode across a flag change (X7 item 1). A failed conversion is reported as `conversionError`, and the next construction retries it.
+
+With `DURABLEDB_SNAPSHOT` bound, forward first streams a SQL dump of the native tables to R2 in 8 MiB multipart parts. The key is `durabledb/<id>/forward-2.sql`. A restore with the `sqlite3` 3.45.1 CLI matched the source `.dump` byte for byte (X13). Whether R2's multipart `complete` is atomic is assumed, not measured.
+
+### Shadow
+
+`shadow.ts` keeps a mirror of the packed side in memory and compares reads and writes with native. The mirror holds the whole packed database, so memory grows with it (1.0x the packed bytes, D2). Shadow turns itself off above 32 MiB of native `databaseSize`, which counts host tables, so it errs toward disabling.
+
+## What Was Measured
+
+Each subsection names its environment. The lane file is in parentheses.
+
+### Deployed Billed Rows per Fixture (F1, deployed)
+
+Two pairs per arm, flag off and flag 1, read from the site meter.
+
+| Fixture               | Plan | Off, rows      | On, rows     | Ratio of means |
+| --------------------- | ---- | -------------- | ------------ | -------------: |
+| `lagoon_cachebackend` | free | 7,130; 10,949  | 1,866; 1,728 |           5.03 |
+| `simple_oauth_21`     | paid | 22,669; 25,222 | 3,508; 2,141 |           8.48 |
+
+The two fixtures ran on different plans, so compare the arms within a fixture only. The pairwise ratios ranged from 3.82 to 6.34 for lagoon and from 6.46 to 11.78 for simple_oauth. Lane latency was one sample per run, so no percentile is reported.
+
+### Deployed Per-Statement and Commit Latency (R1; fragmentation plan, deployed)
+
+| Measure                        | Native | Packed | Method                             |
+| ------------------------------ | -----: | -----: | ---------------------------------- |
+| Read, us (R1, same run)        |   9.03 |   2.89 | 100k reads, 7 reps, n=0 subtracted |
+| Update, us (R1, same run)      |   7.65 |   5.33 | 30k updates, 5 reps                |
+| Read, us (plan, earlier run)   |   4.95 |   4.07 | same method, 2026-12-06            |
+| Update, us (plan, earlier run) |   6.12 |   4.19 | same method, 2026-12-06            |
+
+The two runs differ by up to about 2x for the same arm. Packed was faster than native in both runs, and the R1 margin was wider.
+
+Cold init, measured in R1 as `winit` minus `nread` on six fresh ids, had a median of -2.08 ms and a range of -155 to +108 ms. That range is noise, so cold init cost is not resolved. The revision 2 plan estimated 50 to 100 ms from an earlier run (n=6, overlapping ranges). R1 does not reproduce that estimate.
+
+Commit latency (`await storage.sync()`, n=5, deployed, 2026-12-06):
+
+| Write                               |       Rows |          Median ms |
+| ----------------------------------- | ---------: | -----------------: |
+| 1, 10, 40, 100, 300 indexed rows    | 4 to 1,200 | 19, 19, 19, 20, 19 |
+| One BLOB of 16 KiB, 64 KiB, 256 KiB |          1 |         21, 20, 22 |
+| One BLOB of 1 MiB, 2 MiB            |          1 |             31, 58 |
+
+### Offline Rows per Event and Geometry (E0, E3; Node, billing rule unverified)
+
+Each sweep ran four fixtures and four workloads (k1, k10, k100 and cachetags), 500 events per run, seed 42. The billing rule is an estimate of one row per BLOB row, and was not checked against a deployed object.
+
+| Cell (E3)                            | Billed rows | vs control | Flushes over 1 MiB | Largest flush |
+| ------------------------------------ | ----------: | ---------: | -----------------: | ------------: |
+| Control: 64 slots, 256 KiB segments  |       9,497 |         0% |                 66 |   2,956.6 KiB |
+| 128 slots, 512 KiB segments (chosen) |       7,601 |     -20.0% |                 19 |   1,392.4 KiB |
+
+E0 ran an earlier store with a wider sweep: its control billed 9,532 rows and the combined 128-slot, 512 KiB, 128-page cell billed 7,314 (-23.3%). The 128-page cell raised the largest flush, so the 64-page fragment stayed. E0 recorded 160 runs with 0 differential mismatches. E3 recorded 0 mismatches in rows, counts and `total_changes`.
+
+### Compression (E2, E4, X6; Node and local workerd)
+
+Per flush, mean over 200 events across eight fixture and workload cells (E2, Node, paisley):
+
+| Variant                        | Billed KiB | p95 KiB | Flushes over 256 KiB (of 1,600) | Flush ms vs control |
+| ------------------------------ | ---------: | ------: | ------------------------------: | ------------------: |
+| Control: base XOR and zero-run |      296.9 |   664.6 |                             477 |                  0% |
+| Whole segment, deflate level 1 |      137.6 |   122.4 |                              30 |               +9.6% |
+| Whole segment, deflate level 6 |      124.0 |    79.8 |                              30 |              +12.7% |
+
+Level 6 saved 15.4 KiB more per flush than level 1 and cost 0.69 ms more CPU. The store kept level 1 (X6).
+
+Sync deflate inside workerd works under `nodejs_compat` on local workerd (E4, with 5 reps, n=200 subtracted from n=0). Per 256 KiB: deflate level 1 took 291.5 us, level 6 981.8 us, and inflate 83.1 us. Deployed workerd was not checked.
+
+### Facade Overhead on Keel's Statements (K3, X14; Node, node:sqlite adapter with a statement cache)
+
+Per statement at n=100k, raw against flag 1:
+
+| Statement  | Raw, us (before / after) | Flag 1, us (before) | Flag 1, us (after) |
+| ---------- | -----------------------: | ------------------: | -----------------: |
+| Point read |              5.54 / 5.56 |               29.71 |               5.56 |
+| Scan read  |              5.54 / 5.62 |               38.51 |               5.61 |
+| Upsert     |              6.13 / 6.04 |               76.04 |               7.81 |
+
+X14's profile attributed about 80% of the pre-fix overhead to re-tokenising each SQL text on every call. The shape cache and the 512-entry route cache removed it. Flag off adds nothing, because no facade object exists on that path.
+
+Cold open with flag 1, Node (K3): `ready()` took 0.6 ms, and the first Drupal statement took 12 to 20 ms.
+
+### Memory and Conversion Time (D2, Node; isolate meter is `heapUsed` plus `arrayBuffers`)
+
+Forward conversion, no snapshot, the file-backed double:
+
+| Database  |       Time, ms | Isolate peak, MiB | Isolate live after GC, MiB |
+| --------- | -------------: | ----------------: | -------------------------: |
+| 16.4 MiB  | 1,330 to 1,465 |          68 to 76 |                         18 |
+| 101.9 MiB | 6,342 to 7,073 |          89 to 91 |                         24 |
+
+Time per MiB was 59 to 89 ms across sizes, from the lane file. The progress log quotes 49 to 69 ms per MiB for the same D2 run. This report uses the lane file's figures.
+
+The live set is flat. The 101.9 MiB database converted under a 28 MiB V8 old-space cap, and a 20 MiB cap failed at both sizes. D2 attributes the RSS growth seen in earlier runs (X7 and Q2) to the in-memory `node:sqlite` test double, which adds about 1.0x the database, and to V8 GC slack from re-reading segments.
+
+The snapshot path held 2.4x the database in memory before X11 streamed it. It has not been re-measured since. The shadow mirror's first build stalled 5.6 s at 101.9 MiB (D2).
+
+### Keel's Storage Profile (K2, read-only; K2 cites the worker tree)
+
+Trace J's meter read 72,674 rows. Of those, 23,993 were epoch rows over 21 paged commits. The rest, about 48,700 rows, belong to non-keel tables. Epoch rows were about 24% full, at about 1.9 of 8 pages each. K2 concludes that "about 72,700 rows, mostly keel" is not supported by the files.
+
+Keel's stores stay native. K2's estimate for a per-event packed segment is 2,025 rows against 23,993 on stored bytes (11.8x), or 5,769 on raw bytes (4.2x). That is arithmetic on observed counts, not a measured result, and packing was not built for keel.
+
+Of 43 `cfw_` tables, C2 classed 20 as safe to pack with a gain, 19 as safe with no gain, and 4 as unsafe. The four unsafe tables are the write journal under an active mark and the outbound claim queues, which need claim-before-send proven first. The proposal kept `cfw_` native by default with an explicit `DURABLEDB_PACK` list. Per-table row shares were not measured, because the worker's tally clears when a module enables (F2).
+
+### Shadow Certification (B1; deployed, lagoon only)
+
+Lagoon ran flag off and shadow, one pair. Shadow recorded 0 mismatches and never disabled. Billed rows were 7,202 off and 8,486 on, a difference of 1,284 on the site meter. One pair cannot say whether shadow adds native rows. B1 found that the shadow counters are per instance, so `nativeRowsPackedSide` undercounts across evictions.
+
+The simple_oauth lane did not run, because the drangler module was missing on paisley. The localgov lane refused core `^10`. Neither has a workload comparison.
+
+## What Was Tried and Refuted
+
+- **The official `@sqlite.org/sqlite-wasm` in workerd.** Its glue compiles wasm at runtime to install callbacks, and workerd refuses it. A rebuild needed a trampoline patch and about 25 signatures uncovered (A2). The prebuilt memory floors were 8 MiB for the official build and 16 MiB for wa-sqlite (G0). The custom build starts at 1 MiB of initial memory.
+- **The "wasm is 3x slower" claim.** That came from the official build's high-level API in Node. Deployed, the raw synchronous binding beat native (plan revision 2).
+- **XOR deltas on re-inserted pages.** A delete and re-insert shifts cell content inside a page, so the XOR is dense. Full pages were 60 to 70% of billed bytes on k10. Prev-image XOR gave the same full-page count (E2). Whole-segment deflate replaced the delta design.
+- **Deflate level 6 as the default.** It saved 15.4 KiB more per flush for 0.69 ms more CPU (X6).
+- **Packing keel's epoch tables as they are.** Keel rows are already 512 KiB. Packing them at the same size changes nothing (K2).
+- **A separate Durable Object for the store.** DO-to-DO calls are asynchronous RPC. The PHP bridge and keel's page faults need synchronous SQL (progress log, 00:25 decision).
+- **Deferred durability for fills.** Gregory set a goal of fewer than 1.0 billed row per fill. V2's arithmetic, which is not measured, suggests that packing the page and queue tables gets below one row per page with full durability. A lazy flush was not built.
+- **A counter snapshot as the main upsert cost.** K3 guessed it was most of the cost. X14's profile put it at about 2 us of 70 us, so the guess was refuted.
+- **A static `node:zlib` import without `nodejs_compat`.** The Worker fails to start (E4, local workerd). The store uses `process.getBuiltinModule` instead.
+- **Forward conversion holding the whole database.** Q2 measured +342 MiB RSS at 16.4 MiB, and an OOM under a 128 MiB heap cap. That was before X7. D2, after X7, found the isolate live set flat (see Memory and Conversion Time).
+
+## Platform Limits
+
+Each limit was measured on a deployed Durable Object. What each one broke:
+
+| Limit                          | Value              | What it broke                                                             |
+| ------------------------------ | ------------------ | ------------------------------------------------------------------------- |
+| Bound parameters per statement | 100                | The cache write path. A cold `cache_discovery` set needed 574.            |
+| LIKE / GLOB pattern length     | 50 bytes           | Plain `LIKE` as well as `GLOB`, so the failure was invisible to a caller. |
+| Bytes per record               | 2,199,995          | A heap snapshot row.                                                      |
+| Statement text                 | 100,000 characters | A chunked DDL replay.                                                     |
+| Integer reads                  | lossy above 2^53   | A write of 9007199254740993 read back as 9007199254740992.                |
+| Named parameters               | none               | Every Drupal query. `toPositional()` converts them.                       |
+
+A value above the record cap can still be written. Three 520 KB rows each overran the cap, and SQLite built each value across statements with `col = col || ?`. The earlier belief that a row is the smallest unit was wrong.
+
+## Instrument Rules
+
+- **Deployed timers do not advance during synchronous code.** A per-op figure is `(time for n operations - time for n = 0) / n` over a bulk loop, with interleaved repetitions. Per-op values are not read from a single call.
+- **Local figures understate deployed ones.** Local workerd reads ran 2.3 us native and 1.4 us wasm, against 4.95 us and 4.07 us deployed (plan). Use the deployed figure for any decision that depends on absolute cost.
+- **Node is not workerd.** K3, X14, D2, E0, E2 and E3 ran on Node with `node:sqlite` or a wa-sqlite build. Node memory is RSS and V8 heap, and the isolate meter is `heapUsed` plus `arrayBuffers`. Workerd ran for E4 (sync deflate), for R1's local smoke and for the fragmentation plan's billing table.
+- **Billed rows come from the site meter.** Read `rowsToday` from `/serve-stats` before and after each lane, and do not poll during it. The account-wide total printed by `live-deploy` mixes every object.
+- **Quota gates change which runs happen.** The free-plan preflight refused several lagoon and simple_oauth runs (F1, F2). A refused run has no figure. Plan differences between fixtures make cross-fixture ratios meaningless.
+- **Sample sizes are small.** E0, E2 and E3 used one seed. F1 used two pairs per arm and B1 one pair. Bytes and rows are deterministic in the sweeps, so they have no run-to-run spread. E2's timers came from two reps per cell.
+- **Lane files are not from one tree.** Gates ran on different tree states, so their test counts form no single series. Rerun the gate before quoting one.
+- **Dates.** Some lane files record no date. Where this report gives none, the record has none.
+
+## Limits
+
+Open at the time of writing. The gate and the lane files are the source for each item.
+
+1. **F2's unexplained restart.** On the pre-spill tree, one flag-on install was lost to "the site restarted" during a 114-blob upload. No tail was captured, and the flag-off pair was not matched. It has not recurred in the recorded runs.
+2. **F1's cache-rebuild 503.** On simple_oauth pair 2, a flag-on cache rebuild answered 503 and rolled back. The lane note and `lane-stats.json` disagree about whether a growth refusal occurred. F2 reproduced the state in 0 of 2 runs. The progress log's inference, that staged dirty pages consume growth-cap headroom, is unverified.
+3. **Counter residuals.** After a failed copy, `last_insert_rowid()` can differ from native in 24 of 150 seeds (X8), and 23 of 150 in the counter fuzz (X10). The counters are not gated, and the residual is documented.
+4. **The flush-before-native-write rule.** Interleaved writes cost one flush per native statement. Q2 measured 10 rows where 6 would do. The rule stays until a platform fact settles whether one synchronous block commits as a unit (X8 item 4, NEEDS_DECISION).
+5. **Shadow memory.** The mirror holds the whole packed database. X7 measured 279 MiB at 200,000 rows. Shadow turns itself off above 32 MiB of native database size.
+6. **Reviews predate the fixes.** Q1 and Q2 each found a critical defect (a zeroed page across a mid-flush ring wrap, and a forward conversion that overwrote a live store). Lanes X1, X7 and X8 record fixes and tests for them. No independent review has run since, and the record holds no review of the final tree.
+7. **Fold observability.** `/__stats` has no fold counter, so folds cannot be read from a deployed object.
+8. **Ring configuration.** `ringSlots` is not stored in meta. Shrinking the ring on an existing store is unsupported. Only the defaults are supported.
+9. **Catalog unions.** `PRAGMA table_list` and `sqlite_sequence` are not unioned across engines (X4).
+10. **Codec comment.** The codec still wraps integers at 2^31. The PHP comment at `src/codec.ts:190` is stale, according to the progress log. Whether to change the threshold or the comment is open.
+11. **Deployed items not measured:**
+    - workerd memory with the packed engine;
+    - deflate inside a deployed workerd;
+    - forward conversion time at 50 and 100 MiB against the 30 s `blockConcurrencyWhile` limit;
+    - nested native transactions with a 2 MB row;
+    - the streamed R2 snapshot from a Durable Object;
+    - `cfw_page` packing latency;
+    - profile fixtures.
+12. **Single-seed billing.** The billing rule behind the offline sweeps has not been checked against a deployed object. The deployed figures above are the only billed-row measurements.
+13. **Worker-side items outside this package.** The worker's `rowsWritten` guard should use a `total_changes()` delta before the flag is on in production (G4b). The `__ddb_` classifier needs a local ephemeral rule (G3b). Write and mark triggers need a redesign for flag 1 (G7). The worker's `/__writemark` should map `CrossEngineTriggerError` to a 4xx.
+14. **Flaky gate test.** One vitest run in ten failed a single test, and the name was not captured (F2). No failure has been tied to a specific spec.
