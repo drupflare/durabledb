@@ -1,6 +1,16 @@
 import { Gate } from '@drupflare/cartridge/gate';
 import { withMask } from '@drupflare/cartridge/mask';
 import { decode, encode } from './codec';
+import { conversionPass } from './fragment/convert.js';
+import { packEntries, parsePackList, type PackList } from './fragment/route.js';
+import { FragmentRuntime } from './fragment/runtime.js';
+import { leadingKeyword, scan } from './sql-scan.js';
+
+export { ConversionError } from './fragment/convert.js';
+export { EngineNotReadyError } from './fragment/engine.js';
+export { CrossEngineTriggerError, MixedEngineError, PackListError } from './fragment/route.js';
+export { PackedTransactionError } from './fragment/runtime.js';
+export { StoreCorruptError, StoreFlushError } from './fragment/store.js';
 
 /**
  * Everything a site object may be constructed with: two bindings, and the vars that tune it.
@@ -53,6 +63,11 @@ export interface SiteEnv {
 	UPDB_MAX_COLD_WAITS?: string | number;
 	UPDB_MAX_BEATS?: string | number;
 	UPDB_CHECK_REQUIREMENTS?: string;
+
+	DURABLEDB_FRAGMENT?: string;
+	DURABLEDB_NATIVE_PREFIX?: string;
+	DURABLEDB_PACK?: string;
+	DURABLEDB_SNAPSHOT?: R2Bucket;
 }
 
 /** One statement's result, in the shape a PDO statement yields. */
@@ -124,11 +139,52 @@ export class SiteDurableObject {
 	txnStatements?: number;
 	txnSpeculative?: number;
 	lastKeepWarm?: number;
+	/** last rowid and change count read from SQLite; `undefined` until the first statement */
+	counters?: { lastInsertRowid: number; changes: number };
+	/** present when DURABLEDB_FRAGMENT is '1' (packed) or 'shadow' (native answers, mirror checks) */
+	fragment?: FragmentRuntime;
+	/** host tables the DURABLEDB_PACK list routes packed; parsed once, a bad list throws here */
+	pack: PackList;
 
 	constructor(ctx: DurableObjectState, env: SiteEnv) {
 		this.ctx = ctx;
 		this.env = env;
 		this.sql = ctx.storage.sql;
+		this.pack = parsePackList(env.DURABLEDB_PACK);
+		const fragmentOn = env.DURABLEDB_FRAGMENT === '1';
+		const shadowOn = env.DURABLEDB_FRAGMENT === 'shadow';
+		const nativePrefix = env.DURABLEDB_NATIVE_PREFIX ?? 'cfw_';
+		// shadow reverses a converted site like flag-off; __ddb_* goes to the mirror only
+		const pass = conversionPass(ctx.storage.sql, nativePrefix, fragmentOn, this.pack);
+		if (fragmentOn || shadowOn || pass !== null) {
+			const fragment = new FragmentRuntime(ctx.storage.sql, ctx.storage, {
+				nativePrefix,
+				pack: this.pack,
+				id: ctx.id,
+				shadow: shadowOn,
+				outer: () => ({
+					exec: (sql: string, ...bindings: unknown[]) => {
+						const cursor = this.sql.exec(sql, ...bindings);
+						this.rowsWritten = (this.rowsWritten ?? 0) + cursor.rowsWritten;
+						return cursor;
+					}
+				})
+			});
+			this.fragment = fragment;
+			this.sql = fragment.facade;
+			this.ctx = fragment.ctxProxy(ctx);
+			if (pass !== null) {
+				ctx.blockConcurrencyWhile(async () => {
+					const done = await fragment.converge(pass, env.DURABLEDB_SNAPSHOT);
+					if (done && !fragmentOn && !shadowOn) {
+						// this.sql stays the object a consumer may have wrapped; retire() passes through
+						fragment.retire();
+						this.fragment = undefined;
+						this.ctx = ctx;
+					}
+				});
+			}
+		}
 		/**
 		 * The PHP lane: FIFO only, deliberately NOT wrapped in
 		 * `ctx.blockConcurrencyWhile()`.
@@ -168,6 +224,18 @@ export class SiteDurableObject {
 	 * takes only positional bindings.
 	 */
 	execSql(sql: string, params?: SqlBindings): ExecSqlResult {
+		const frag = this.fragment;
+		if (frag === undefined) return this.runSql(sql, params);
+		const prev = frag.origin;
+		frag.origin = 'packed';
+		try {
+			return this.runSql(sql, params);
+		} finally {
+			frag.origin = prev;
+		}
+	}
+
+	private runSql(sql: string, params?: SqlBindings): ExecSqlResult {
 		this.queryCount++;
 		const { text, values } = toPositional(sql, params);
 		const cursor = this.sql.exec(text, ...values.map(bindable));
@@ -179,13 +247,21 @@ export class SiteDurableObject {
 		// and every setAlarm() spends one more. Nothing was counting it.
 		this.rowsWritten = (this.rowsWritten ?? 0) + cursor.rowsWritten;
 		this.rowsRead = (this.rowsRead ?? 0) + cursor.rowsRead;
+		// a SELECT that wrote nothing cannot move last_insert_rowid() or changes()
+		const plainSelect = cursor.rowsWritten === 0 && leadingKeyword(sql) === 'select';
+		if (this.counters === undefined || !plainSelect) {
+			// SQLite's own counters, not a JS-side guess
+			this.counters = {
+				lastInsertRowid: rowidOf(this.sql),
+				changes: changesOf(this.sql)
+			};
+		}
 		return {
 			rows,
 			rowsRead: cursor.rowsRead,
 			rowsWritten: cursor.rowsWritten,
-			// SQLite's own counters, not a JS-side guess
-			lastInsertRowid: rowidOf(this.sql),
-			changes: changesOf(this.sql)
+			lastInsertRowid: this.counters.lastInsertRowid,
+			changes: this.counters.changes
 		};
 	}
 
@@ -313,6 +389,7 @@ export class SiteDurableObject {
 	 * tick for no user.
 	 */
 	async alarm() {
+		if (this.fragment) await this.fragment.ready();
 		this.lastKeepWarm = this.nowMs();
 		try {
 			this.sql.exec('SELECT 1');
@@ -333,6 +410,7 @@ export class SiteDurableObject {
 
 	async fetch(request: Request): Promise<Response> {
 		const url = new URL(request.url);
+		if (this.fragment) await this.fragment.ready();
 		return this.gate.run(() => this.handle(request, url));
 	}
 
@@ -432,7 +510,12 @@ export class SiteDurableObject {
 						txnStatements: this.txnStatements ?? 0,
 						txnSpeculative: this.txnSpeculative ?? 0,
 						databaseSize: this.sql.databaseSize,
-						gate: this.gate.stats()
+						gate: this.gate.stats(),
+						fragment: this.fragment && {
+							mode: this.env.DURABLEDB_FRAGMENT,
+							pack: packEntries(this.pack),
+							...this.fragment.stats()
+						}
 					});
 				default:
 					return new Response('not found\n', { status: 404 });
@@ -445,8 +528,8 @@ export class SiteDurableObject {
  * Rewrites `:name` placeholders to positional `?`, because `ctx.storage.sql`
  * has no named-parameter support.
  *
- * String literals and comments are skipped, so a `:` inside `'a:b'` or a
- * `-- :note` is left alone. Naive `str_replace`-style substitution corrupts
+ * String literals, quoted identifiers and comments are skipped, so a `:` inside
+ * `'a:b'`, `[a:b]` or `-- :note` is left alone. Naive `str_replace`-style substitution corrupts
  * those, and Drupal emits both.
  */
 export function toPositional(
@@ -462,89 +545,24 @@ export function toPositional(
 
 	const values: unknown[] = [];
 	let out = '';
-	let i = 0;
 
-	while (i < sql.length) {
-		const c = sql[i];
-
-		// single-quoted literal, with '' escape
-		if (c === "'") {
-			const start = i++;
-			while (i < sql.length) {
-				if (sql[i] === "'" && sql[i + 1] === "'") {
-					i += 2;
-					continue;
-				}
-				if (sql[i] === "'") {
-					i++;
-					break;
-				}
-				i++;
-			}
-			out += sql.slice(start, i);
+	for (const t of scan(sql)) {
+		if (t.kind !== 'param' || sql[t.start] !== ':') {
+			out += sql.slice(t.start, t.end);
 			continue;
 		}
-
-		// double-quoted identifier
-		if (c === '"') {
-			const start = i++;
-			while (i < sql.length && sql[i] !== '"') i++;
-			i++;
-			out += sql.slice(start, i);
-			continue;
+		const name = sql.slice(t.start, t.end);
+		const bare = name.slice(1);
+		const has = Object.prototype.hasOwnProperty.call(params, name)
+			? name
+			: Object.prototype.hasOwnProperty.call(params, bare)
+				? bare
+				: null;
+		if (has === null) {
+			throw new Error(`missing binding for ${name}`);
 		}
-
-		// line comment
-		if (c === '-' && sql[i + 1] === '-') {
-			const start = i;
-			while (i < sql.length && sql[i] !== '\n') i++;
-			out += sql.slice(start, i);
-			continue;
-		}
-
-		// block comment
-		if (c === '/' && sql[i + 1] === '*') {
-			const start = i;
-			i += 2;
-			while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i++;
-			i += 2;
-			out += sql.slice(start, Math.min(i, sql.length));
-			continue;
-		}
-
-		// ::cast -- consume BOTH colons, or the scanner reads the second one as the
-		// start of a placeholder and "x::text" binds a phantom :text
-		if (c === ':' && sql[i + 1] === ':') {
-			out += '::';
-			i += 2;
-			continue;
-		}
-
-		// :placeholder
-		if (c === ':') {
-			let j = i + 1;
-			// the `j < sql.length` guard on the same line is what makes the index defined
-			while (j < sql.length && /[A-Za-z0-9_]/.test(sql[j] as string)) j++;
-			if (j > i + 1) {
-				const name = sql.slice(i, j);
-				const bare = name.slice(1);
-				const has = Object.prototype.hasOwnProperty.call(params, name)
-					? name
-					: Object.prototype.hasOwnProperty.call(params, bare)
-						? bare
-						: null;
-				if (has === null) {
-					throw new Error(`missing binding for ${name}`);
-				}
-				values.push(params[has]);
-				out += '?';
-				i = j;
-				continue;
-			}
-		}
-
-		out += c;
-		i++;
+		values.push(params[has]);
+		out += '?';
 	}
 
 	return { text: out, values };

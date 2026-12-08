@@ -165,6 +165,44 @@ describe('toPositional: the cases a naive replace breaks', () => {
 	});
 });
 
+describe('toPositional: quoted identifiers', () => {
+	it('ignores a colon inside a bracketed identifier', () => {
+		expect(toPositional('SELECT [a:b] FROM n WHERE x = :x', { ':x': 1 })).toEqual({
+			text: 'SELECT [a:b] FROM n WHERE x = ?',
+			values: [1]
+		});
+	});
+
+	it('ignores a colon inside a backtick identifier', () => {
+		expect(toPositional('SELECT `a:b` FROM n WHERE x = :x', { ':x': 2 })).toEqual({
+			text: 'SELECT `a:b` FROM n WHERE x = ?',
+			values: [2]
+		});
+	});
+
+	it('does not open a string literal on a quote inside brackets', () => {
+		expect(toPositional("SELECT [it's] FROM n WHERE x = :x", { ':x': 3 })).toEqual({
+			text: "SELECT [it's] FROM n WHERE x = ?",
+			values: [3]
+		});
+	});
+
+	// the pre-fix output was already right here; the name is checked in fragment-route.spec.ts
+	it('keeps a doubled quote inside a double-quoted identifier', () => {
+		expect(toPositional('SELECT "a"":b" FROM n WHERE x = :x', { ':x': 4 })).toEqual({
+			text: 'SELECT "a"":b" FROM n WHERE x = ?',
+			values: [4]
+		});
+	});
+
+	it('keeps a doubled backtick inside a backtick identifier', () => {
+		expect(toPositional('SELECT `a``:b` FROM n WHERE x = :x', { ':x': 5 })).toEqual({
+			text: 'SELECT `a``:b` FROM n WHERE x = ?',
+			values: [5]
+		});
+	});
+});
+
 /**
  * Two platform facts meet in `bindable()`. `ctx.storage.sql` refuses a BigInt outright
  * ("Cannot convert a BigInt value to a number"), AND its cursor returns INTEGER columns as
@@ -507,6 +545,7 @@ describe('execSql', () => {
 		// ctx.storage.sql has no named-parameter support at all, so the rewrite is not a
 		// convenience -- an unrewritten query binds nothing and matches nothing
 		const { ctx, site } = siteObject();
+		ctx.sql.executed.length = 0;
 		site.execSql('SELECT * FROM cache WHERE cid = :cid', { ':cid': 'x' });
 		expect(ctx.sql.executed[0]).toEqual({
 			text: 'SELECT * FROM cache WHERE cid = ?',
@@ -536,6 +575,7 @@ describe('execSql', () => {
 		// `rowidOf()` and `changesOf()` reach ctx.storage.sql directly, so a statement costs three
 		// round trips and the accumulators see one -- a platform figure would be off by 2n
 		const { ctx, site } = siteObject();
+		ctx.sql.executed.length = 0;
 		site.execSql('SELECT * FROM cache');
 		expect(site.rowsRead).toBe(1);
 		expect(ctx.sql.executed).toHaveLength(3);
@@ -555,6 +595,101 @@ describe('execSql', () => {
 		expect(() => site.execSql('SELECT :v', { ':v': 9007199254740993n })).toThrowError(
 			expect.objectContaining({ name: 'UnreadableIntegerError' })
 		);
+	});
+});
+
+describe('execSql bookkeeping', () => {
+	type Outcome = { rowsWritten: number; rowid?: number; changes?: number };
+
+	/** a fake whose exec calls are logged, with each statement's write outcome scripted */
+	function scripted(outcome: (text: string) => Outcome) {
+		const calls: string[] = [];
+		let rowid = 0;
+		let changes = 0;
+		const sql = {
+			exec(text: string) {
+				calls.push(text);
+				if (/last_insert_rowid/.test(text)) return cursor([{ id: rowid }], 1, 0);
+				if (/changes\(\)/.test(text)) return cursor([{ c: changes }], 1, 0);
+				const step = outcome(text);
+				rowid = step.rowid ?? rowid;
+				changes = step.changes ?? changes;
+				return cursor([], 1, step.rowsWritten);
+			}
+		};
+		const site = new SiteDurableObject({ storage: { sql } } as unknown as DurableObjectState, {
+			ASSETS: {} as Fetcher
+		});
+		return { calls, site };
+	}
+
+	const writes: (text: string) => Outcome = (text) =>
+		/INSERT INTO/i.test(text) ? { rowsWritten: 1, rowid: 7, changes: 1 } : { rowsWritten: 0 };
+
+	it('reads both counters on the first statement, because there is no cache yet', () => {
+		const { calls, site } = scripted(() => ({ rowsWritten: 0 }));
+		calls.length = 0;
+		site.execSql('SELECT 1');
+		expect(calls).toHaveLength(3);
+	});
+
+	it('reuses the cached counters after a plain SELECT', () => {
+		const { calls, site } = scripted(writes);
+		site.execSql('INSERT INTO n (a) VALUES (1)');
+		const before = calls.length;
+		const result = site.execSql('SELECT 1');
+		expect(calls.length - before).toBe(1);
+		expect(result.lastInsertRowid).toBe(7);
+		expect(result.changes).toBe(1);
+	});
+
+	it('still treats a SELECT behind a comment as a SELECT', () => {
+		const { calls, site } = scripted(writes);
+		site.execSql('INSERT INTO n (a) VALUES (1)');
+		const before = calls.length;
+		site.execSql('/* lead */ -- note\n  select 2');
+		expect(calls.length - before).toBe(1);
+	});
+
+	it('re-reads both counters after an INSERT', () => {
+		const { calls, site } = scripted(writes);
+		site.execSql('INSERT INTO n (a) VALUES (1)');
+		const before = calls.length;
+		const result = site.execSql('INSERT INTO n (a) VALUES (2)');
+		expect(calls.length - before).toBe(3);
+		expect(result.lastInsertRowid).toBe(7);
+	});
+
+	it('re-reads and reports zero changes for an INSERT OR IGNORE that ignored its row', () => {
+		const { calls, site } = scripted((text) =>
+			/OR IGNORE/i.test(text) ? { rowsWritten: 0, changes: 0 } : writes(text)
+		);
+		site.execSql('INSERT INTO n (a) VALUES (1)');
+		const before = calls.length;
+		const result = site.execSql('INSERT OR IGNORE INTO n (a) VALUES (1)');
+		expect(calls.length - before).toBe(3);
+		expect(result.changes).toBe(0);
+	});
+
+	it('re-reads after a WITH ... INSERT, because only a leading SELECT is trusted', () => {
+		const { calls, site } = scripted((text) =>
+			/^\s*WITH/i.test(text) ? { rowsWritten: 1, rowid: 9, changes: 1 } : writes(text)
+		);
+		site.execSql('INSERT INTO n (a) VALUES (1)');
+		const before = calls.length;
+		const result = site.execSql('WITH s AS (SELECT 2 AS a) INSERT INTO n (a) SELECT a FROM s');
+		expect(calls.length - before).toBe(3);
+		expect(result.lastInsertRowid).toBe(9);
+	});
+
+	it('re-reads after a SELECT that reports rows written', () => {
+		const { calls, site } = scripted((text) =>
+			/SELECT 3/.test(text) ? { rowsWritten: 1 } : writes(text)
+		);
+		site.execSql('INSERT INTO n (a) VALUES (1)');
+		const before = calls.length;
+		site.execSql('SELECT 3');
+		expect(calls.length - before).toBe(3);
 	});
 });
 
