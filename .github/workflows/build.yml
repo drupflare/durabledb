@@ -68,11 +68,6 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 'latest'
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '26'
-          registry-url: 'https://npm.pkg.github.com'
-          scope: '@drupflare'
       - name: Install Dependencies
         run: bun install --frozen-lockfile
       - name: Install tclsh
@@ -101,6 +96,11 @@ jobs:
           echo "NIGHTLY=$NIGHTLY" >> "$GITHUB_ENV"
           echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
           echo "Publishing nightly $NIGHTLY" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@drupflare'
       - name: Publish to GitHub Packages
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
