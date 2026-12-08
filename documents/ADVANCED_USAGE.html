@@ -1,0 +1,214 @@
+<!DOCTYPE html><html class="default" lang="en" data-base="../"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>ADVANCED_USAGE | @drupflare/durabledb - v1.0.0</title><meta name="description" content="Documentation for @drupflare/durabledb"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="../assets/style.css"/><link rel="stylesheet" href="../assets/highlight.css"/><script defer src="../assets/main.js"></script><script async src="../assets/icons.js" id="tsd-icons-script"></script><script async src="../assets/search.js" id="tsd-search-script"></script><script async src="../assets/navigation.js" id="tsd-nav-script"></script><script async src="../assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
+<div class="tsd-toolbar-contents container"><a href="../index.html" class="title">@drupflare/durabledb - v1.0.0</a>
+<div id="tsd-toolbar-links"></div><button id="tsd-search-trigger" class="tsd-widget" aria-label="Search"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-search"></use></svg></button><dialog id="tsd-search" aria-label="Search"><input role="combobox" id="tsd-search-input" aria-controls="tsd-search-results" aria-autocomplete="list" aria-expanded="true" autocapitalize="off" autocomplete="off" placeholder="Search the docs" maxLength="100"/>
+<ul role="listbox" id="tsd-search-results"></ul>
+<div id="tsd-search-status" aria-live="polite" aria-atomic="true">
+<div>Preparing search index...</div></div></dialog><a href="#" class="tsd-widget menu" id="tsd-toolbar-menu-trigger" data-toggle="menu" aria-label="Menu"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-menu"></use></svg></a></div></header>
+<div class="container container-main">
+<div class="col-content">
+<div class="tsd-page-title">
+<ul class="tsd-breadcrumb" aria-label="Breadcrumb">
+<li><a href="" aria-current="page">ADVANCED_USAGE</a></li></ul></div>
+<div class="tsd-panel tsd-typography"><h1 id="advanced-usage" class="tsd-anchor-link">Advanced Usage<a href="#advanced-usage" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h1>
+<p>Packed mode in full: turning it on, choosing tables, reverting, restoring a snapshot, running shadow
+mode, reading the statistics, and writing a guard that survives the differences from native. The
+<a href="../">README</a> covers the basics. The measurements behind these behaviors are in
+<a href="TECHNICAL_REPORT.html">TECHNICAL_REPORT.md</a>.</p>
+<h2 id="turn-packed-mode-on" class="tsd-anchor-link">Turn Packed Mode On<a href="#turn-packed-mode-on" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Set the flag and the compression flag on the Worker:</p>
+<pre><code class="jsonc"><span class="hl-1">{</span><br/><span class="hl-1">  </span><span class="hl-9">&quot;compatibility_flags&quot;</span><span class="hl-1">: [</span><span class="hl-2">&quot;nodejs_compat&quot;</span><span class="hl-1">],</span><br/><span class="hl-1">  </span><span class="hl-9">&quot;vars&quot;</span><span class="hl-1">: {</span><br/><span class="hl-1">    </span><span class="hl-9">&quot;DURABLEDB_FRAGMENT&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;1&quot;</span><br/><span class="hl-1">  }</span><br/><span class="hl-1">}</span>
+</code><button type="button">Copy</button></pre>
+
+<p>The next construction of each Durable Object converts its native tables into the packed store, before
+the first statement runs. Conversion is inside <code>blockConcurrencyWhile</code>. A large database takes longer
+to convert. The report has the local timings and the deployed time that is still unmeasured.</p>
+<p>A site created with the flag on starts packed. Its store writes a <code>mode</code> row when the store is created,
+so turning the flag off later reverts the site instead of hiding its tables.</p>
+<p>Each construction runs one conversion pass. A forward pass runs first. A pending reverse pass waits for
+the next construction when a forward pass is also due.</p>
+<h2 id="choose-which-host-tables-pack" class="tsd-anchor-link">Choose Which Host Tables Pack<a href="#choose-which-host-tables-pack" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p><code>DURABLEDB_NATIVE_PREFIX</code> (default <code>cfw_</code>) keeps every table with that prefix native. Every other table
+is packed. <code>DURABLEDB_PACK</code> overrides the prefix rule for host tables. It takes a comma list of exact
+names or <code>prefix*</code> patterns:</p>
+<pre><code class="jsonc"><span class="hl-1">{</span><br/><span class="hl-1">  </span><span class="hl-9">&quot;vars&quot;</span><span class="hl-1">: {</span><br/><span class="hl-1">    </span><span class="hl-9">&quot;DURABLEDB_FRAGMENT&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;1&quot;</span><span class="hl-1">,</span><br/><span class="hl-1">    </span><span class="hl-9">&quot;DURABLEDB_PACK&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;cache_*,sessions&quot;</span><br/><span class="hl-1">  }</span><br/><span class="hl-1">}</span>
+</code><button type="button">Copy</button></pre>
+
+<p>Rules for the list:</p>
+<ul>
+<li>A malformed list throws at construction, whether the flag is on or off.</li>
+<li><code>__ddb_*</code> cannot be listed. The store's own tables stay native, and listing one throws <code>PackListError</code>.</li>
+<li>Listing a table that starts with the native prefix moves it into the packed store on the next
+construction.</li>
+<li>Until a move back completes, a table that is no longer listed still routes packed.</li>
+<li>Removing a name from the list moves that table back to native on the next construction. The move copies
+in batches and records its cursor in the store, so it resumes after a restart. One restart is tested.</li>
+<li>A forward move of a listed table has no test for an interrupted copy.</li>
+</ul>
+<h2 id="revert-to-native" class="tsd-anchor-link">Revert to Native<a href="#revert-to-native" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Unset <code>DURABLEDB_FRAGMENT</code>, or set it to <code>0</code>. The next construction moves every packed table back to
+native rows. Each reverse batch is atomic.</p>
+<p>A failed reverse is retried on every construction. Q2 measured one case before the lane fixes: a packed
+write between two attempts made the retry copy the whole database again. That case was not re-measured
+after the fixes. Test a revert on a copy of a large site first.</p>
+<p>Setting <code>DURABLEDB_FRAGMENT=shadow</code> on a converted object also reverses it, then keeps the mirror running.</p>
+<h2 id="restore-a-snapshot" class="tsd-anchor-link">Restore a Snapshot<a href="#restore-a-snapshot" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Bind an R2 bucket as <code>DURABLEDB_SNAPSHOT</code>. Before each forward conversion, the object streams a SQL dump
+of its native tables to R2 as a multipart upload, at this key:</p>
+<pre><code class="text">durabledb/&lt;id&gt;/forward-2.sql
+</code><button type="button">Copy</button></pre>
+
+<p>Each Durable Object id keeps one object. A completed upload replaces the previous one, and a failed
+upload leaves it in place. The dump is the native state before conversion. Restore it into a new SQLite
+file with the <code>sqlite3</code> CLI:</p>
+<pre><code class="sh"><span class="hl-0">sqlite3</span><span class="hl-1"> </span><span class="hl-2">restored.db</span><span class="hl-1"> &lt; </span><span class="hl-2">forward-2.sql</span>
+</code><button type="button">Copy</button></pre>
+
+<p>The restore was checked with the <code>sqlite3</code> 3.45.1 CLI, and the restored <code>.dump</code> matched the source. That
+check ran on a local file. Whether R2's multipart <code>complete</code> is atomic is assumed, not measured.</p>
+<h2 id="run-shadow-mode" class="tsd-anchor-link">Run Shadow Mode<a href="#run-shadow-mode" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p><code>DURABLEDB_FRAGMENT=shadow</code> answers every statement from the native tables. The packed engine replays the
+same writes against an in-memory mirror and compares its reads and writes with native. The statistics
+count the differences in <code>shadow.readMismatches</code> and <code>shadow.writeMismatches</code>.</p>
+<p>Use shadow mode on a staging Worker before the flag is <code>1</code>. Run representative traffic, and check that
+both mismatch counts stay at zero.</p>
+<p>Shadow mode has three costs:</p>
+<ul>
+<li>The mirror holds the whole packed database in memory, about as large as the packed bytes.</li>
+<li>The first packed statement builds the mirror. A 101.9 MiB database stalled about 5.6 s on that build.</li>
+<li>Shadow mode turns itself off when the native database exceeds 32 MiB, host tables included. The reason
+appears in <code>shadow.disabled</code> as a <code>ShadowLimitError</code> message, and native keeps answering.</li>
+</ul>
+<h2 id="read-the-statistics" class="tsd-anchor-link">Read the Statistics<a href="#read-the-statistics" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>The object serves its statistics at <code>/__stats</code>, on its fetch handler. The <code>fragment</code> block has these
+fields:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mode</code>, <code>pack</code>, <code>engineStarted</code>, <code>packedTables</code></td>
+<td>Flag value, pack list as entries, engine state</td>
+</tr>
+<tr>
+<td><code>flushes</code>, <code>segments</code>, <code>faults</code>, <code>heapBytes</code></td>
+<td>Counts from the store; any of them can be <code>null</code></td>
+</tr>
+<tr>
+<td><code>conversionError</code></td>
+<td>The last conversion failure, or <code>null</code></td>
+</tr>
+<tr>
+<td><code>stagedBytes</code>, <code>stagedPeakBytes</code>, <code>spills</code>, <code>flushBytesPeak</code></td>
+<td>Staged pages and spills within transactions</td>
+</tr>
+<tr>
+<td><code>compressed</code>, <code>bytesSaved</code></td>
+<td>Whether zlib is available, and bytes deflate removed</td>
+</tr>
+<tr>
+<td><code>shadow</code></td>
+<td><code>disabled</code>, <code>events</code>, <code>reads</code>, <code>readMismatches</code>, <code>writeMismatches</code>, and related counters</td>
+</tr>
+</tbody>
+</table>
+<p>Two gaps matter when you read these:</p>
+<ul>
+<li>The store has no fold counter, so folds cannot be read from a deployed object.</li>
+<li><code>queryCount</code> counts native statements only. Packed statements do not increase it. In the F1 runs, a
+flag-on object reported <code>queryCount</code> 0 after its lane. Use the flush counters and <code>fragment.packedTables</code>
+to judge packed activity.</li>
+</ul>
+<h2 id="differences-from-native" class="tsd-anchor-link">Differences From Native<a href="#differences-from-native" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<table>
+<thead>
+<tr>
+<th>Behavior</th>
+<th>Native</th>
+<th>Packed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rowsWritten</code> on a statement</td>
+<td>the rows the statement wrote</td>
+<td>0; billed rows count at the flush</td>
+</tr>
+<tr>
+<td>Integers above 2^53</td>
+<td>read lossy</td>
+<td>read exactly</td>
+</tr>
+<tr>
+<td><code>CREATE TRIGGER</code> across engines</td>
+<td>allowed</td>
+<td>throws <code>CrossEngineTriggerError</code></td>
+</tr>
+<tr>
+<td><code>INSERT ... SELECT</code> across engines</td>
+<td>one statement</td>
+<td>atomic, split into one statement per engine</td>
+</tr>
+<tr>
+<td>Catalog reads (<code>sqlite_master</code>)</td>
+<td>the native tables</td>
+<td>both engines, with <code>__ddb_*</code> hidden</td>
+</tr>
+<tr>
+<td><code>changes()</code>, <code>last_insert_rowid()</code></td>
+<td>the last write</td>
+<td>the last write, on whichever engine ran it</td>
+</tr>
+</tbody>
+</table>
+<p>A statement that names tables on both engines throws <code>MixedEngineError</code> before it runs.</p>
+<h2 id="write-a-guard-that-survives-packed-mode" class="tsd-anchor-link">Write a Guard That Survives Packed Mode<a href="#write-a-guard-that-survives-packed-mode" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Code that checks <code>rowsWritten</code> to detect a write sees 0 on a packed statement. Compare <code>total_changes()</code>
+before and after the write instead:</p>
+<pre><code class="ts"><span class="hl-5">function</span><span class="hl-1"> </span><span class="hl-0">changesOf</span><span class="hl-1">(</span><span class="hl-4">site</span><span class="hl-1">: </span><span class="hl-6">SiteDurableObject</span><span class="hl-1">): </span><span class="hl-6">number</span><span class="hl-1"> {</span><br/><span class="hl-1">  </span><span class="hl-3">return</span><span class="hl-1"> </span><span class="hl-0">Number</span><span class="hl-1">(</span><span class="hl-4">site</span><span class="hl-1">.</span><span class="hl-0">execSql</span><span class="hl-1">(</span><span class="hl-2">&#39;SELECT total_changes() AS n&#39;</span><span class="hl-1">).</span><span class="hl-4">rows</span><span class="hl-1">[</span><span class="hl-8">0</span><span class="hl-1">]?.</span><span class="hl-4">n</span><span class="hl-1">);</span><br/><span class="hl-1">}</span><br/><br/><span class="hl-5">function</span><span class="hl-1"> </span><span class="hl-0">changedBy</span><span class="hl-1">(</span><span class="hl-4">site</span><span class="hl-1">: </span><span class="hl-6">SiteDurableObject</span><span class="hl-1">, </span><span class="hl-0">write</span><span class="hl-1">: () </span><span class="hl-5">=&gt;</span><span class="hl-1"> </span><span class="hl-6">void</span><span class="hl-1">): </span><span class="hl-6">number</span><span class="hl-1"> {</span><br/><span class="hl-1">  </span><span class="hl-5">const</span><span class="hl-1"> </span><span class="hl-7">before</span><span class="hl-1"> = </span><span class="hl-0">changesOf</span><span class="hl-1">(</span><span class="hl-4">site</span><span class="hl-1">);</span><br/><span class="hl-1">  </span><span class="hl-0">write</span><span class="hl-1">();</span><br/><span class="hl-1">  </span><span class="hl-3">return</span><span class="hl-1"> </span><span class="hl-0">changesOf</span><span class="hl-1">(</span><span class="hl-4">site</span><span class="hl-1">) - </span><span class="hl-4">before</span><span class="hl-1">;</span><br/><span class="hl-1">}</span>
+</code><button type="button">Copy</button></pre>
+
+<p>Limits of this guard:</p>
+<ul>
+<li><code>total_changes()</code> answers for the engine that ran the last write. If the wrapped write touches tables on
+both engines, the difference covers only one of them. Keep the wrapped write on one engine, or test the
+guard against your own schema before relying on it.</li>
+<li>After a failed cross-engine copy in the same call, the counters can diverge from a native-only object.
+Treat the result as advisory in that case. The report's Limits section records the residual.</li>
+</ul>
+<p>Test the guard on a packed table and on a native table in the same object. Confirm that a write of zero rows
+returns 0 and a write of one row returns 1.</p>
+</div></div>
+<div class="col-sidebar">
+<div class="page-menu">
+<div class="tsd-navigation settings">
+<details class="tsd-accordion"><summary class="tsd-accordion-summary"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-chevronDown"></use></svg>
+<h3>Settings</h3></summary>
+<div class="tsd-accordion-details">
+<div class="tsd-filter-visibility"><span class="settings-label">Member Visibility</span>
+<ul id="tsd-filter-options">
+<li class="tsd-filter-item"><label class="tsd-filter-input"><input type="checkbox" id="tsd-filter-protected" name="protected"/><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect class="tsd-checkbox-background" width="30" height="30" x="1" y="1" rx="6" fill="none"></rect><path class="tsd-checkbox-checkmark" d="M8.35422 16.8214L13.2143 21.75L24.6458 10.25" stroke="none" stroke-width="3.5" stroke-linejoin="round" fill="none"></path></svg><span>Protected</span></label></li>
+<li class="tsd-filter-item"><label class="tsd-filter-input"><input type="checkbox" id="tsd-filter-inherited" name="inherited" checked/><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect class="tsd-checkbox-background" width="30" height="30" x="1" y="1" rx="6" fill="none"></rect><path class="tsd-checkbox-checkmark" d="M8.35422 16.8214L13.2143 21.75L24.6458 10.25" stroke="none" stroke-width="3.5" stroke-linejoin="round" fill="none"></path></svg><span>Inherited</span></label></li>
+<li class="tsd-filter-item"><label class="tsd-filter-input"><input type="checkbox" id="tsd-filter-external" name="external"/><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect class="tsd-checkbox-background" width="30" height="30" x="1" y="1" rx="6" fill="none"></rect><path class="tsd-checkbox-checkmark" d="M8.35422 16.8214L13.2143 21.75L24.6458 10.25" stroke="none" stroke-width="3.5" stroke-linejoin="round" fill="none"></path></svg><span>External</span></label></li></ul></div>
+<div class="tsd-theme-toggle"><label class="settings-label" for="tsd-theme">Theme</label><select id="tsd-theme"><option value="os">OS</option><option value="light">Light</option><option value="dark">Dark</option></select></div></div></details></div>
+<details open class="tsd-accordion tsd-page-navigation"><summary class="tsd-accordion-summary"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-chevronDown"></use></svg>
+<h3>On This Page</h3></summary>
+<div class="tsd-accordion-details"><a href="#advanced-usage"><span>Advanced <wbr/>Usage</span></a>
+<ul>
+<li><a href="#turn-packed-mode-on"><span>Turn <wbr/>Packed <wbr/>Mode <wbr/>On</span></a></li>
+<li><a href="#choose-which-host-tables-pack"><span>Choose <wbr/>Which <wbr/>Host <wbr/>Tables <wbr/>Pack</span></a></li>
+<li><a href="#revert-to-native"><span>Revert to <wbr/>Native</span></a></li>
+<li><a href="#restore-a-snapshot"><span>Restore a <wbr/>Snapshot</span></a></li>
+<li><a href="#run-shadow-mode"><span>Run <wbr/>Shadow <wbr/>Mode</span></a></li>
+<li><a href="#read-the-statistics"><span>Read the <wbr/>Statistics</span></a></li>
+<li><a href="#differences-from-native"><span>Differences <wbr/>From <wbr/>Native</span></a></li>
+<li><a href="#write-a-guard-that-survives-packed-mode"><span>Write a <wbr/>Guard <wbr/>That <wbr/>Survives <wbr/>Packed <wbr/>Mode</span></a></li></ul></div></details></div>
+<div class="site-menu">
+<nav class="tsd-navigation"><a href="../modules.html">@drupflare/durabledb - v1.0.0</a>
+<ul class="tsd-small-nested-navigation" id="tsd-nav-container">
+<li>Loading...</li></ul></nav></div></div></div><footer>
+<p class="tsd-generator">Generated using <a href="https://typedoc.org/" target="_blank">TypeDoc</a></p></footer>
+<div class="overlay"></div></body></html>

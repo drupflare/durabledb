@@ -1,0 +1,486 @@
+<!DOCTYPE html><html class="default" lang="en" data-base="../"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>TECHNICAL_REPORT | @drupflare/durabledb - v1.0.0</title><meta name="description" content="Documentation for @drupflare/durabledb"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="../assets/style.css"/><link rel="stylesheet" href="../assets/highlight.css"/><script defer src="../assets/main.js"></script><script async src="../assets/icons.js" id="tsd-icons-script"></script><script async src="../assets/search.js" id="tsd-search-script"></script><script async src="../assets/navigation.js" id="tsd-nav-script"></script><script async src="../assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
+<div class="tsd-toolbar-contents container"><a href="../index.html" class="title">@drupflare/durabledb - v1.0.0</a>
+<div id="tsd-toolbar-links"></div><button id="tsd-search-trigger" class="tsd-widget" aria-label="Search"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-search"></use></svg></button><dialog id="tsd-search" aria-label="Search"><input role="combobox" id="tsd-search-input" aria-controls="tsd-search-results" aria-autocomplete="list" aria-expanded="true" autocapitalize="off" autocomplete="off" placeholder="Search the docs" maxLength="100"/>
+<ul role="listbox" id="tsd-search-results"></ul>
+<div id="tsd-search-status" aria-live="polite" aria-atomic="true">
+<div>Preparing search index...</div></div></dialog><a href="#" class="tsd-widget menu" id="tsd-toolbar-menu-trigger" data-toggle="menu" aria-label="Menu"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-menu"></use></svg></a></div></header>
+<div class="container container-main">
+<div class="col-content">
+<div class="tsd-page-title">
+<ul class="tsd-breadcrumb" aria-label="Breadcrumb">
+<li><a href="" aria-current="page">TECHNICAL_REPORT</a></li></ul></div>
+<div class="tsd-panel tsd-typography"><h1 id="technical-report-packed-storage-for-durable-object-sqlite" class="tsd-anchor-link">Technical Report: Packed Storage for Durable Object SQLite<a href="#technical-report-packed-storage-for-durable-object-sqlite" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h1>
+<p>What <code>drupflare/durabledb</code> does, what the packed mode measured, and what it did not. Written for maintainers. Every figure carries its method and says whether it came from a deployed Durable Object, local workerd or Node. Where a lane result file does not record a date, this report does not give one.</p>
+<h2 id="contents" class="tsd-anchor-link">Contents<a href="#contents" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<ul>
+<li><a href="#executive-summary">Executive Summary</a></li>
+<li><a href="#billing-model">Billing Model</a></li>
+<li><a href="#architecture">Architecture</a></li>
+<li><a href="#what-was-measured">What Was Measured</a></li>
+<li><a href="#what-was-tried-and-refuted">What Was Tried and Refuted</a></li>
+<li><a href="#platform-limits">Platform Limits</a></li>
+<li><a href="#instrument-rules">Instrument Rules</a></li>
+<li><a href="#limits">Limits</a></li>
+</ul>
+<h2 id="executive-summary" class="tsd-anchor-link">Executive Summary<a href="#executive-summary" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Packed mode moves a table into a SQLite engine that runs inside the Worker, and stores that engine's pages as BLOB rows. The platform bills rows written, so a change that touches many index entries costs one row per BLOB row instead of one per index entry. The measured gain is real on the two fixtures run deployed, and the sample is small.</p>
+<p>Findings, in order of how much they should change a decision:</p>
+<ol>
+<li><strong>The billed-row reduction is about 5x and 8.5x on two deployed fixtures.</strong> <code>lagoon_cachebackend</code> (free plan) billed a mean of 9,039.5 rows flag off and 1,797.0 flag on, 5.03x. <code>simple_oauth_21</code> (paid plan) billed 23,945.5 off and 2,824.5 on, 8.48x. Each arm had two runs. The spread inside one arm reached 53%, so these ratios are a direction, not a precise figure.</li>
+<li><strong>Store geometry matters as much as the engine.</strong> In an offline sweep of 500 events across four fixtures, a 128-slot ring with 512 KiB segments billed 7,601 rows against 9,497 for the 64-slot, 256 KiB control (-20%). Flushes over 1 MiB fell from 66 to 19. That sweep was one seed on Node and the billing rule was not checked on a deployed object.</li>
+<li><strong>Packing costs little per statement.</strong> Deployed, a read through the custom engine took 2.89 us against 9.03 us for native <code>sql.exec</code> in the same run. Updates took 5.33 us against 7.65 us. Local Node overhead of the facade on a point read is within 0.3 us of raw SQLite after the route cache. An upsert costs about 1.8 to 2.0 us more.</li>
+<li><strong>Commit latency follows bytes, not rows.</strong> Deployed commit latency held near 19 to 21 ms from 4 to 1,200 rows and up to a 256 KiB BLOB. It rose to 31 ms at 1 MiB and 58 ms at 2 MiB.</li>
+<li><strong>Keel's tables stay native.</strong> Keel's epoch rows were about one third of a 72,674-row meter reading, not the bulk of it. Its rows are already full-size, so packing them as they are saves little. Keel is covered by the native default, and the rule that keeps <code>cfw_</code> tables native stays in place.</li>
+<li><strong>Packed mode is opt-in and not reviewed since its last fixes.</strong> Two independent reviews (Q1, Q2) found critical defects before the fixes in lanes X1 to X12c. Those fixes have tests. No review has run on the final tree. The open items are in <a href="#limits">Limits</a>.</li>
+</ol>
+<h2 id="billing-model" class="tsd-anchor-link">Billing Model<a href="#billing-model" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>The billing unit was measured with <code>cursor.rowsWritten</code> on local workerd (2026-12-06, fragmentation plan, Billing Unit table):</p>
+<table>
+<thead>
+<tr>
+<th>Statement</th>
+<th style="text-align:right">Rows billed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>INSERT of a 64 KiB, 2 MB or 8 MB BLOB</td>
+<td style="text-align:right">1 each</td>
+</tr>
+<tr>
+<td>UPDATE or upsert of a 2 MB BLOB</td>
+<td style="text-align:right">1</td>
+</tr>
+<tr>
+<td>INSERT into a table with 3 indexes</td>
+<td style="text-align:right">4</td>
+</tr>
+<tr>
+<td>DELETE from that table</td>
+<td style="text-align:right">1</td>
+</tr>
+<tr>
+<td>10 INSERTs in a <code>transactionSync</code> that throws</td>
+<td style="text-align:right">40 counted, 0 kept</td>
+</tr>
+<tr>
+<td><code>SELECT last_insert_rowid()</code>, <code>SELECT changes()</code></td>
+<td style="text-align:right">0</td>
+</tr>
+</tbody>
+</table>
+<p>Writes inside a <code>transactionSync</code> that throws are still counted.</p>
+<p>The fixtures billed on deployed objects (F1, below) were read from each site's own <code>rowsToday</code> meter, from <code>/serve-stats</code> before and after each lane. The account-wide counter that <code>live-deploy</code> prints is not usable for this, because it mixes every object on the account. The local rule was not checked against deployed billing beyond those meter reads.</p>
+<p>The revision 2 plan states that index entries carried 77 to 86 percent of the native charge on its fixtures. No lane result in the record re-measures that share, so this report does not rely on it.</p>
+<p>For the certification workload, the worker's count was about 1.75 billed rows per fill on the fill side alone (<code>free-envelope.ts:725</code>). V2 counted 4 native rows per refilled page: a purge DELETE, a queue INSERT, a fill upsert and a queue DELETE. Packing the page and queue tables, with one flush per event, would bring that down. This is arithmetic on the worker's counts, not a measured result.</p>
+<h2 id="architecture" class="tsd-anchor-link">Architecture<a href="#architecture" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<h3 id="routing" class="tsd-anchor-link">Routing<a href="#routing" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<ul>
+<li>A table is native if its name starts with the native prefix (default <code>cfw_</code>) and is not listed in <code>DURABLEDB_PACK</code>. Every other table is packed. <code>__ddb_*</code> is always native.</li>
+<li>A statement naming tables on both sides throws <code>MixedEngineError</code> before it runs. A trigger across engines throws <code>CrossEngineTriggerError</code> (X5, option b).</li>
+<li><code>runtime.ts</code> holds a route cache of 512 entries keyed by SQL text. It is cleared in <code>#drop()</code> and <code>#refreshSchema()</code> (X14). A catalog change therefore invalidates it.</li>
+</ul>
+<h3 id="facade-and-transaction-bracket" class="tsd-anchor-link">Facade and Transaction Bracket<a href="#facade-and-transaction-bracket" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>runtime.ts</code> (<code>FragmentRuntime</code>) supplies a facade with the <code>SqlStorage</code> shape and a <code>ctx</code> proxy. <code>transactionSync</code> wraps the caller's callback in an engine savepoint, so a throw rolls back both sides. A nested frame that rolls back after store writes restores the store to its mark after the native rollback (X12c). Each restore re-reads the log index. The 200-seed nested fuzz had 239 inner rollbacks after a spill, and per-frame cost on packed-insert frames was +1.2 us in Node.</p>
+<p>Flush points: a microtask queued on the first dirty page; the end of a wrapped <code>transactionSync</code>; and before a native write when no engine transaction is open. The third point bills more than it needs to. Every non-SELECT native statement flushes staged pages first, so interleaved native and packed writes cost one flush each (Q2 item 7). X8 kept this rule pending a platform fact about whether one synchronous block commits as a unit.</p>
+<h3 id="store" class="tsd-anchor-link">Store<a href="#store" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>store.ts</code> (<code>PageStore</code>) keeps the engine's pages as rows:</p>
+<ul>
+<li><code>__ddb_base</code>: one row per fragment of 64 pages (256 KiB at the 4 KiB page size).</li>
+<li><code>__ddb_log</code>: a ring of 128 segment slots, each capped at 512 KiB. Slots are overwritten, not deleted, because a delete is billed.</li>
+<li><code>__ddb_meta</code>: mode, format, compacted position, packed table list, and a <code>pending</code> marker for uncommitted spills.</li>
+</ul>
+<p>Compaction folds the ring into the base fragments as it fills. Folds run incrementally in a pump bounded by <code>foldBytes</code> (2 MiB), which cut the worst flush from 203 rows and +50 MiB to 10 rows and +1 MiB (X2). A transaction whose staged pages exceed 4 MiB spills them to uncommitted segments (X10). A spilled segment holds its ring slot until commit, so a transaction whose spilled segments exceed the ring (about 64 MB at the defaults) fails with <code>StoreSpillError</code>.</p>
+<p>Segments are deflated with <code>deflateRawSync</code> at level 1 through <code>process.getBuiltinModule('node:zlib')</code>. A static import of <code>node:zlib</code> stops the Worker from starting without <code>nodejs_compat</code> (E4), so the store never uses one. A decoded-segment memo of four entries keyed by sequence number cut log reads from 12,971 to 582 at 101.9 MiB (D2), and cut forward time by 28 to 39 percent.</p>
+<h3 id="engine" class="tsd-anchor-link">Engine<a href="#engine" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>build/engine.sh</code> builds SQLite 3.53.0 through a pinned wa-sqlite commit with emcc 6.0.9. The flags are <code>INITIAL_MEMORY=1MB</code> and <code>DYNAMIC_EXECUTION=0</code>. At 512 KiB initial memory, <code>wasm-ld</code> fails, asking for 594,032 bytes. The output is <code>engine/wa-sqlite.mjs</code> and <code>engine/wa-sqlite.wasm</code> (609,245 bytes of wasm).</p>
+<p><code>PRAGMA locking_mode=EXCLUSIVE</code> is required. Locally, the wasm read took 0.7 us with it and 5.7 us without (A1). The factory stays asynchronous under emcc 6, because <code>WASM_ASYNC_COMPILATION=0</code> breaks it. The engine starts in the constructor without blocking, and a packed statement before readiness throws <code>EngineNotReadyError</code>.</p>
+<p>The official <code>@sqlite.org/sqlite-wasm</code> was not used. It compiles wasm at runtime to install callbacks, which workerd refuses, and a rebuild would have needed a trampoline patch over roughly 25 uncovered signatures (A2). Its local select was 2.8 to 3.6 us against 1.3 to 1.5 us for wa-sqlite.</p>
+<p><code>vfs.ts</code> (<code>PageVfs</code>) is a JavaScript VFS over the store. The journal mode is <code>MEMORY</code>. The store's oracle test reopens the store after every event.</p>
+<h3 id="conversion" class="tsd-anchor-link">Conversion<a href="#conversion" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>convert.ts</code> holds forward, reverse and unlist passes. Conversion runs in the constructor, inside <code>blockConcurrencyWhile</code>. Forward writes a <code>mode</code> row at store creation, so a site created with the flag on keeps its mode across a flag change (X7 item 1). A failed conversion is reported as <code>conversionError</code>, and the next construction retries it.</p>
+<p>With <code>DURABLEDB_SNAPSHOT</code> bound, forward first streams a SQL dump of the native tables to R2 in 8 MiB multipart parts. The key is <code>durabledb/&lt;id&gt;/forward-2.sql</code>. A restore with the <code>sqlite3</code> 3.45.1 CLI matched the source <code>.dump</code> byte for byte (X13). Whether R2's multipart <code>complete</code> is atomic is assumed, not measured.</p>
+<h3 id="shadow" class="tsd-anchor-link">Shadow<a href="#shadow" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>shadow.ts</code> keeps a mirror of the packed side in memory and compares reads and writes with native. The mirror holds the whole packed database, so memory grows with it (1.0x the packed bytes, D2). Shadow turns itself off above 32 MiB of native <code>databaseSize</code>, which counts host tables, so it errs toward disabling.</p>
+<h2 id="what-was-measured" class="tsd-anchor-link">What Was Measured<a href="#what-was-measured" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Each subsection names its environment. The lane file is in parentheses.</p>
+<h3 id="deployed-billed-rows-per-fixture-f1-deployed" class="tsd-anchor-link">Deployed Billed Rows per Fixture (F1, deployed)<a href="#deployed-billed-rows-per-fixture-f1-deployed" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Two pairs per arm, flag off and flag 1, read from the site meter.</p>
+<table>
+<thead>
+<tr>
+<th>Fixture</th>
+<th>Plan</th>
+<th>Off, rows</th>
+<th>On, rows</th>
+<th style="text-align:right">Ratio of means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lagoon_cachebackend</code></td>
+<td>free</td>
+<td>7,130; 10,949</td>
+<td>1,866; 1,728</td>
+<td style="text-align:right">5.03</td>
+</tr>
+<tr>
+<td><code>simple_oauth_21</code></td>
+<td>paid</td>
+<td>22,669; 25,222</td>
+<td>3,508; 2,141</td>
+<td style="text-align:right">8.48</td>
+</tr>
+</tbody>
+</table>
+<p>The two fixtures ran on different plans, so compare the arms within a fixture only. The pairwise ratios ranged from 3.82 to 6.34 for lagoon and from 6.46 to 11.78 for simple_oauth. Lane latency was one sample per run, so no percentile is reported.</p>
+<h3 id="deployed-per-statement-and-commit-latency-r1-fragmentation-plan-deployed" class="tsd-anchor-link">Deployed Per-Statement and Commit Latency (R1; fragmentation plan, deployed)<a href="#deployed-per-statement-and-commit-latency-r1-fragmentation-plan-deployed" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<table>
+<thead>
+<tr>
+<th>Measure</th>
+<th style="text-align:right">Native</th>
+<th style="text-align:right">Packed</th>
+<th>Method</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Read, us (R1, same run)</td>
+<td style="text-align:right">9.03</td>
+<td style="text-align:right">2.89</td>
+<td>100k reads, 7 reps, n=0 subtracted</td>
+</tr>
+<tr>
+<td>Update, us (R1, same run)</td>
+<td style="text-align:right">7.65</td>
+<td style="text-align:right">5.33</td>
+<td>30k updates, 5 reps</td>
+</tr>
+<tr>
+<td>Read, us (plan, earlier run)</td>
+<td style="text-align:right">4.95</td>
+<td style="text-align:right">4.07</td>
+<td>same method, 2026-12-06</td>
+</tr>
+<tr>
+<td>Update, us (plan, earlier run)</td>
+<td style="text-align:right">6.12</td>
+<td style="text-align:right">4.19</td>
+<td>same method, 2026-12-06</td>
+</tr>
+</tbody>
+</table>
+<p>The two runs differ by up to about 2x for the same arm. Packed was faster than native in both runs, and the R1 margin was wider.</p>
+<p>Cold init, measured in R1 as <code>winit</code> minus <code>nread</code> on six fresh ids, had a median of -2.08 ms and a range of -155 to +108 ms. That range is noise, so cold init cost is not resolved. The revision 2 plan estimated 50 to 100 ms from an earlier run (n=6, overlapping ranges). R1 does not reproduce that estimate.</p>
+<p>Commit latency (<code>await storage.sync()</code>, n=5, deployed, 2026-12-06):</p>
+<table>
+<thead>
+<tr>
+<th>Write</th>
+<th style="text-align:right">Rows</th>
+<th style="text-align:right">Median ms</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1, 10, 40, 100, 300 indexed rows</td>
+<td style="text-align:right">4 to 1,200</td>
+<td style="text-align:right">19, 19, 19, 20, 19</td>
+</tr>
+<tr>
+<td>One BLOB of 16 KiB, 64 KiB, 256 KiB</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">21, 20, 22</td>
+</tr>
+<tr>
+<td>One BLOB of 1 MiB, 2 MiB</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">31, 58</td>
+</tr>
+</tbody>
+</table>
+<h3 id="offline-rows-per-event-and-geometry-e0-e3-node-billing-rule-unverified" class="tsd-anchor-link">Offline Rows per Event and Geometry (E0, E3; Node, billing rule unverified)<a href="#offline-rows-per-event-and-geometry-e0-e3-node-billing-rule-unverified" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Each sweep ran four fixtures and four workloads (k1, k10, k100 and cachetags), 500 events per run, seed 42. The billing rule is an estimate of one row per BLOB row, and was not checked against a deployed object.</p>
+<table>
+<thead>
+<tr>
+<th>Cell (E3)</th>
+<th style="text-align:right">Billed rows</th>
+<th style="text-align:right">vs control</th>
+<th style="text-align:right">Flushes over 1 MiB</th>
+<th style="text-align:right">Largest flush</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Control: 64 slots, 256 KiB segments</td>
+<td style="text-align:right">9,497</td>
+<td style="text-align:right">0%</td>
+<td style="text-align:right">66</td>
+<td style="text-align:right">2,956.6 KiB</td>
+</tr>
+<tr>
+<td>128 slots, 512 KiB segments (chosen)</td>
+<td style="text-align:right">7,601</td>
+<td style="text-align:right">-20.0%</td>
+<td style="text-align:right">19</td>
+<td style="text-align:right">1,392.4 KiB</td>
+</tr>
+</tbody>
+</table>
+<p>E0 ran an earlier store with a wider sweep: its control billed 9,532 rows and the combined 128-slot, 512 KiB, 128-page cell billed 7,314 (-23.3%). The 128-page cell raised the largest flush, so the 64-page fragment stayed. E0 recorded 160 runs with 0 differential mismatches. E3 recorded 0 mismatches in rows, counts and <code>total_changes</code>.</p>
+<h3 id="compression-e2-e4-x6-node-and-local-workerd" class="tsd-anchor-link">Compression (E2, E4, X6; Node and local workerd)<a href="#compression-e2-e4-x6-node-and-local-workerd" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Per flush, mean over 200 events across eight fixture and workload cells (E2, Node, paisley):</p>
+<table>
+<thead>
+<tr>
+<th>Variant</th>
+<th style="text-align:right">Billed KiB</th>
+<th style="text-align:right">p95 KiB</th>
+<th style="text-align:right">Flushes over 256 KiB (of 1,600)</th>
+<th style="text-align:right">Flush ms vs control</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Control: base XOR and zero-run</td>
+<td style="text-align:right">296.9</td>
+<td style="text-align:right">664.6</td>
+<td style="text-align:right">477</td>
+<td style="text-align:right">0%</td>
+</tr>
+<tr>
+<td>Whole segment, deflate level 1</td>
+<td style="text-align:right">137.6</td>
+<td style="text-align:right">122.4</td>
+<td style="text-align:right">30</td>
+<td style="text-align:right">+9.6%</td>
+</tr>
+<tr>
+<td>Whole segment, deflate level 6</td>
+<td style="text-align:right">124.0</td>
+<td style="text-align:right">79.8</td>
+<td style="text-align:right">30</td>
+<td style="text-align:right">+12.7%</td>
+</tr>
+</tbody>
+</table>
+<p>Level 6 saved 15.4 KiB more per flush than level 1 and cost 0.69 ms more CPU. The store kept level 1 (X6).</p>
+<p>Sync deflate inside workerd works under <code>nodejs_compat</code> on local workerd (E4, with 5 reps, n=200 subtracted from n=0). Per 256 KiB: deflate level 1 took 291.5 us, level 6 981.8 us, and inflate 83.1 us. Deployed workerd was not checked.</p>
+<h3 id="facade-overhead-on-keels-statements-k3-x14-node-nodesqlite-adapter-with-a-statement-cache" class="tsd-anchor-link">Facade Overhead on Keel's Statements (K3, X14; Node, node:sqlite adapter with a statement cache)<a href="#facade-overhead-on-keels-statements-k3-x14-node-nodesqlite-adapter-with-a-statement-cache" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Per statement at n=100k, raw against flag 1:</p>
+<table>
+<thead>
+<tr>
+<th>Statement</th>
+<th style="text-align:right">Raw, us (before / after)</th>
+<th style="text-align:right">Flag 1, us (before)</th>
+<th style="text-align:right">Flag 1, us (after)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Point read</td>
+<td style="text-align:right">5.54 / 5.56</td>
+<td style="text-align:right">29.71</td>
+<td style="text-align:right">5.56</td>
+</tr>
+<tr>
+<td>Scan read</td>
+<td style="text-align:right">5.54 / 5.62</td>
+<td style="text-align:right">38.51</td>
+<td style="text-align:right">5.61</td>
+</tr>
+<tr>
+<td>Upsert</td>
+<td style="text-align:right">6.13 / 6.04</td>
+<td style="text-align:right">76.04</td>
+<td style="text-align:right">7.81</td>
+</tr>
+</tbody>
+</table>
+<p>X14's profile attributed about 80% of the pre-fix overhead to re-tokenising each SQL text on every call. The shape cache and the 512-entry route cache removed it. Flag off adds nothing, because no facade object exists on that path.</p>
+<p>Cold open with flag 1, Node (K3): <code>ready()</code> took 0.6 ms, and the first Drupal statement took 12 to 20 ms.</p>
+<h3 id="memory-and-conversion-time-d2-node-isolate-meter-is-plus-" class="tsd-anchor-link">Memory and Conversion Time (D2, Node; isolate meter is <code>heapUsed</code> plus <code>arrayBuffers</code>)<a href="#memory-and-conversion-time-d2-node-isolate-meter-is-plus-" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Forward conversion, no snapshot, the file-backed double:</p>
+<table>
+<thead>
+<tr>
+<th>Database</th>
+<th style="text-align:right">Time, ms</th>
+<th style="text-align:right">Isolate peak, MiB</th>
+<th style="text-align:right">Isolate live after GC, MiB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>16.4 MiB</td>
+<td style="text-align:right">1,330 to 1,465</td>
+<td style="text-align:right">68 to 76</td>
+<td style="text-align:right">18</td>
+</tr>
+<tr>
+<td>101.9 MiB</td>
+<td style="text-align:right">6,342 to 7,073</td>
+<td style="text-align:right">89 to 91</td>
+<td style="text-align:right">24</td>
+</tr>
+</tbody>
+</table>
+<p>Time per MiB was 59 to 89 ms across sizes, from the lane file. The progress log quotes 49 to 69 ms per MiB for the same D2 run. This report uses the lane file's figures.</p>
+<p>The live set is flat. The 101.9 MiB database converted under a 28 MiB V8 old-space cap, and a 20 MiB cap failed at both sizes. D2 attributes the RSS growth seen in earlier runs (X7 and Q2) to the in-memory <code>node:sqlite</code> test double, which adds about 1.0x the database, and to V8 GC slack from re-reading segments.</p>
+<p>The snapshot path held 2.4x the database in memory before X11 streamed it. It has not been re-measured since. The shadow mirror's first build stalled 5.6 s at 101.9 MiB (D2).</p>
+<h3 id="keels-storage-profile-k2-read-only-k2-cites-the-worker-tree" class="tsd-anchor-link">Keel's Storage Profile (K2, read-only; K2 cites the worker tree)<a href="#keels-storage-profile-k2-read-only-k2-cites-the-worker-tree" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Trace J's meter read 72,674 rows. Of those, 23,993 were epoch rows over 21 paged commits. The rest, about 48,700 rows, belong to non-keel tables. Epoch rows were about 24% full, at about 1.9 of 8 pages each. K2 concludes that &quot;about 72,700 rows, mostly keel&quot; is not supported by the files.</p>
+<p>Keel's stores stay native. K2's estimate for a per-event packed segment is 2,025 rows against 23,993 on stored bytes (11.8x), or 5,769 on raw bytes (4.2x). That is arithmetic on observed counts, not a measured result, and packing was not built for keel.</p>
+<p>Of 43 <code>cfw_</code> tables, C2 classed 20 as safe to pack with a gain, 19 as safe with no gain, and 4 as unsafe. The four unsafe tables are the write journal under an active mark and the outbound claim queues, which need claim-before-send proven first. The proposal kept <code>cfw_</code> native by default with an explicit <code>DURABLEDB_PACK</code> list. Per-table row shares were not measured, because the worker's tally clears when a module enables (F2).</p>
+<h3 id="shadow-certification-b1-deployed-lagoon-only" class="tsd-anchor-link">Shadow Certification (B1; deployed, lagoon only)<a href="#shadow-certification-b1-deployed-lagoon-only" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Lagoon ran flag off and shadow, one pair. Shadow recorded 0 mismatches and never disabled. Billed rows were 7,202 off and 8,486 on, a difference of 1,284 on the site meter. One pair cannot say whether shadow adds native rows. B1 found that the shadow counters are per instance, so <code>nativeRowsPackedSide</code> undercounts across evictions.</p>
+<p>The simple_oauth lane did not run, because the drangler module was missing on paisley. The localgov lane refused core <code>^10</code>. Neither has a workload comparison.</p>
+<h2 id="what-was-tried-and-refuted" class="tsd-anchor-link">What Was Tried and Refuted<a href="#what-was-tried-and-refuted" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<ul>
+<li><strong>The official <code>@sqlite.org/sqlite-wasm</code> in workerd.</strong> Its glue compiles wasm at runtime to install callbacks, and workerd refuses it. A rebuild needed a trampoline patch and about 25 signatures uncovered (A2). The prebuilt memory floors were 8 MiB for the official build and 16 MiB for wa-sqlite (G0). The custom build starts at 1 MiB of initial memory.</li>
+<li><strong>The &quot;wasm is 3x slower&quot; claim.</strong> That came from the official build's high-level API in Node. Deployed, the raw synchronous binding beat native (plan revision 2).</li>
+<li><strong>XOR deltas on re-inserted pages.</strong> A delete and re-insert shifts cell content inside a page, so the XOR is dense. Full pages were 60 to 70% of billed bytes on k10. Prev-image XOR gave the same full-page count (E2). Whole-segment deflate replaced the delta design.</li>
+<li><strong>Deflate level 6 as the default.</strong> It saved 15.4 KiB more per flush for 0.69 ms more CPU (X6).</li>
+<li><strong>Packing keel's epoch tables as they are.</strong> Keel rows are already 512 KiB. Packing them at the same size changes nothing (K2).</li>
+<li><strong>A separate Durable Object for the store.</strong> DO-to-DO calls are asynchronous RPC. The PHP bridge and keel's page faults need synchronous SQL (progress log, 00:25 decision).</li>
+<li><strong>Deferred durability for fills.</strong> Gregory set a goal of fewer than 1.0 billed row per fill. V2's arithmetic, which is not measured, suggests that packing the page and queue tables gets below one row per page with full durability. A lazy flush was not built.</li>
+<li><strong>A counter snapshot as the main upsert cost.</strong> K3 guessed it was most of the cost. X14's profile put it at about 2 us of 70 us, so the guess was refuted.</li>
+<li><strong>A static <code>node:zlib</code> import without <code>nodejs_compat</code>.</strong> The Worker fails to start (E4, local workerd). The store uses <code>process.getBuiltinModule</code> instead.</li>
+<li><strong>Forward conversion holding the whole database.</strong> Q2 measured +342 MiB RSS at 16.4 MiB, and an OOM under a 128 MiB heap cap. That was before X7. D2, after X7, found the isolate live set flat (see Memory and Conversion Time).</li>
+</ul>
+<h2 id="platform-limits" class="tsd-anchor-link">Platform Limits<a href="#platform-limits" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Each limit was measured on a deployed Durable Object. What each one broke:</p>
+<table>
+<thead>
+<tr>
+<th>Limit</th>
+<th>Value</th>
+<th>What it broke</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Bound parameters per statement</td>
+<td>100</td>
+<td>The cache write path. A cold <code>cache_discovery</code> set needed 574.</td>
+</tr>
+<tr>
+<td>LIKE / GLOB pattern length</td>
+<td>50 bytes</td>
+<td>Plain <code>LIKE</code> as well as <code>GLOB</code>, so the failure was invisible to a caller.</td>
+</tr>
+<tr>
+<td>Bytes per record</td>
+<td>2,199,995</td>
+<td>A heap snapshot row.</td>
+</tr>
+<tr>
+<td>Statement text</td>
+<td>100,000 characters</td>
+<td>A chunked DDL replay.</td>
+</tr>
+<tr>
+<td>Integer reads</td>
+<td>lossy above 2^53</td>
+<td>A write of 9007199254740993 read back as 9007199254740992.</td>
+</tr>
+<tr>
+<td>Named parameters</td>
+<td>none</td>
+<td>Every Drupal query. <code>toPositional()</code> converts them.</td>
+</tr>
+</tbody>
+</table>
+<p>A value above the record cap can still be written. Three 520 KB rows each overran the cap, and SQLite built each value across statements with <code>col = col || ?</code>. The earlier belief that a row is the smallest unit was wrong.</p>
+<h2 id="instrument-rules" class="tsd-anchor-link">Instrument Rules<a href="#instrument-rules" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<ul>
+<li><strong>Deployed timers do not advance during synchronous code.</strong> A per-op figure is <code>(time for n operations - time for n = 0) / n</code> over a bulk loop, with interleaved repetitions. Per-op values are not read from a single call.</li>
+<li><strong>Local figures understate deployed ones.</strong> Local workerd reads ran 2.3 us native and 1.4 us wasm, against 4.95 us and 4.07 us deployed (plan). Use the deployed figure for any decision that depends on absolute cost.</li>
+<li><strong>Node is not workerd.</strong> K3, X14, D2, E0, E2 and E3 ran on Node with <code>node:sqlite</code> or a wa-sqlite build. Node memory is RSS and V8 heap, and the isolate meter is <code>heapUsed</code> plus <code>arrayBuffers</code>. Workerd ran for E4 (sync deflate), for R1's local smoke and for the fragmentation plan's billing table.</li>
+<li><strong>Billed rows come from the site meter.</strong> Read <code>rowsToday</code> from <code>/serve-stats</code> before and after each lane, and do not poll during it. The account-wide total printed by <code>live-deploy</code> mixes every object.</li>
+<li><strong>Quota gates change which runs happen.</strong> The free-plan preflight refused several lagoon and simple_oauth runs (F1, F2). A refused run has no figure. Plan differences between fixtures make cross-fixture ratios meaningless.</li>
+<li><strong>Sample sizes are small.</strong> E0, E2 and E3 used one seed. F1 used two pairs per arm and B1 one pair. Bytes and rows are deterministic in the sweeps, so they have no run-to-run spread. E2's timers came from two reps per cell.</li>
+<li><strong>Lane files are not from one tree.</strong> Gates ran on different tree states, so their test counts form no single series. Rerun the gate before quoting one.</li>
+<li><strong>Dates.</strong> Some lane files record no date. Where this report gives none, the record has none.</li>
+</ul>
+<h2 id="limits" class="tsd-anchor-link">Limits<a href="#limits" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Open at the time of writing. The gate and the lane files are the source for each item.</p>
+<ol>
+<li><strong>F2's unexplained restart.</strong> On the pre-spill tree, one flag-on install was lost to &quot;the site restarted&quot; during a 114-blob upload. No tail was captured, and the flag-off pair was not matched. It has not recurred in the recorded runs.</li>
+<li><strong>F1's cache-rebuild 503.</strong> On simple_oauth pair 2, a flag-on cache rebuild answered 503 and rolled back. The lane note and <code>lane-stats.json</code> disagree about whether a growth refusal occurred. F2 reproduced the state in 0 of 2 runs. The progress log's inference, that staged dirty pages consume growth-cap headroom, is unverified.</li>
+<li><strong>Counter residuals.</strong> After a failed copy, <code>last_insert_rowid()</code> can differ from native in 24 of 150 seeds (X8), and 23 of 150 in the counter fuzz (X10). The counters are not gated, and the residual is documented.</li>
+<li><strong>The flush-before-native-write rule.</strong> Interleaved writes cost one flush per native statement. Q2 measured 10 rows where 6 would do. The rule stays until a platform fact settles whether one synchronous block commits as a unit (X8 item 4, NEEDS_DECISION).</li>
+<li><strong>Shadow memory.</strong> The mirror holds the whole packed database. X7 measured 279 MiB at 200,000 rows. Shadow turns itself off above 32 MiB of native database size.</li>
+<li><strong>Reviews predate the fixes.</strong> Q1 and Q2 each found a critical defect (a zeroed page across a mid-flush ring wrap, and a forward conversion that overwrote a live store). Lanes X1, X7 and X8 record fixes and tests for them. No independent review has run since, and the record holds no review of the final tree.</li>
+<li><strong>Fold observability.</strong> <code>/__stats</code> has no fold counter, so folds cannot be read from a deployed object.</li>
+<li><strong>Ring configuration.</strong> <code>ringSlots</code> is not stored in meta. Shrinking the ring on an existing store is unsupported. Only the defaults are supported.</li>
+<li><strong>Catalog unions.</strong> <code>PRAGMA table_list</code> and <code>sqlite_sequence</code> are not unioned across engines (X4).</li>
+<li><strong>Codec comment.</strong> The codec still wraps integers at 2^31. The PHP comment at <code>src/codec.ts:190</code> is stale, according to the progress log. Whether to change the threshold or the comment is open.</li>
+<li><strong>Deployed items not measured:</strong>
+<ul>
+<li>workerd memory with the packed engine;</li>
+<li>deflate inside a deployed workerd;</li>
+<li>forward conversion time at 50 and 100 MiB against the 30 s <code>blockConcurrencyWhile</code> limit;</li>
+<li>nested native transactions with a 2 MB row;</li>
+<li>the streamed R2 snapshot from a Durable Object;</li>
+<li><code>cfw_page</code> packing latency;</li>
+<li>profile fixtures.</li>
+</ul>
+</li>
+<li><strong>Single-seed billing.</strong> The billing rule behind the offline sweeps has not been checked against a deployed object. The deployed figures above are the only billed-row measurements.</li>
+<li><strong>Worker-side items outside this package.</strong> The worker's <code>rowsWritten</code> guard should use a <code>total_changes()</code> delta before the flag is on in production (G4b). The <code>__ddb_</code> classifier needs a local ephemeral rule (G3b). Write and mark triggers need a redesign for flag 1 (G7). The worker's <code>/__writemark</code> should map <code>CrossEngineTriggerError</code> to a 4xx.</li>
+<li><strong>Flaky gate test.</strong> One vitest run in ten failed a single test, and the name was not captured (F2). No failure has been tied to a specific spec.</li>
+</ol>
+</div></div>
+<div class="col-sidebar">
+<div class="page-menu">
+<div class="tsd-navigation settings">
+<details class="tsd-accordion"><summary class="tsd-accordion-summary"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-chevronDown"></use></svg>
+<h3>Settings</h3></summary>
+<div class="tsd-accordion-details">
+<div class="tsd-filter-visibility"><span class="settings-label">Member Visibility</span>
+<ul id="tsd-filter-options">
+<li class="tsd-filter-item"><label class="tsd-filter-input"><input type="checkbox" id="tsd-filter-protected" name="protected"/><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect class="tsd-checkbox-background" width="30" height="30" x="1" y="1" rx="6" fill="none"></rect><path class="tsd-checkbox-checkmark" d="M8.35422 16.8214L13.2143 21.75L24.6458 10.25" stroke="none" stroke-width="3.5" stroke-linejoin="round" fill="none"></path></svg><span>Protected</span></label></li>
+<li class="tsd-filter-item"><label class="tsd-filter-input"><input type="checkbox" id="tsd-filter-inherited" name="inherited" checked/><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect class="tsd-checkbox-background" width="30" height="30" x="1" y="1" rx="6" fill="none"></rect><path class="tsd-checkbox-checkmark" d="M8.35422 16.8214L13.2143 21.75L24.6458 10.25" stroke="none" stroke-width="3.5" stroke-linejoin="round" fill="none"></path></svg><span>Inherited</span></label></li>
+<li class="tsd-filter-item"><label class="tsd-filter-input"><input type="checkbox" id="tsd-filter-external" name="external"/><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect class="tsd-checkbox-background" width="30" height="30" x="1" y="1" rx="6" fill="none"></rect><path class="tsd-checkbox-checkmark" d="M8.35422 16.8214L13.2143 21.75L24.6458 10.25" stroke="none" stroke-width="3.5" stroke-linejoin="round" fill="none"></path></svg><span>External</span></label></li></ul></div>
+<div class="tsd-theme-toggle"><label class="settings-label" for="tsd-theme">Theme</label><select id="tsd-theme"><option value="os">OS</option><option value="light">Light</option><option value="dark">Dark</option></select></div></div></details></div>
+<details open class="tsd-accordion tsd-page-navigation"><summary class="tsd-accordion-summary"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-chevronDown"></use></svg>
+<h3>On This Page</h3></summary>
+<div class="tsd-accordion-details"><a href="#technical-report-packed-storage-for-durable-object-sqlite"><span>Technical <wbr/>Report: <wbr/>Packed <wbr/>Storage for <wbr/>Durable <wbr/>Object <wbr/>SQ<wbr/>Lite</span></a>
+<ul>
+<li><a href="#contents"><span>Contents</span></a></li>
+<li><a href="#executive-summary"><span>Executive <wbr/>Summary</span></a></li>
+<li><a href="#billing-model"><span>Billing <wbr/>Model</span></a></li>
+<li><a href="#architecture"><span>Architecture</span></a></li>
+<li>
+<ul>
+<li><a href="#routing"><span>Routing</span></a></li>
+<li><a href="#facade-and-transaction-bracket"><span>Facade and <wbr/>Transaction <wbr/>Bracket</span></a></li>
+<li><a href="#store"><span>Store</span></a></li>
+<li><a href="#engine"><span>Engine</span></a></li>
+<li><a href="#conversion"><span>Conversion</span></a></li>
+<li><a href="#shadow"><span>Shadow</span></a></li></ul></li>
+<li><a href="#what-was-measured"><span>What <wbr/>Was <wbr/>Measured</span></a></li>
+<li>
+<ul>
+<li><a href="#deployed-billed-rows-per-fixture-f1-deployed"><span>Deployed <wbr/>Billed <wbr/>Rows per <wbr/>Fixture (<wbr/>F1, deployed)</span></a></li>
+<li><a href="#deployed-per-statement-and-commit-latency-r1-fragmentation-plan-deployed"><span>Deployed <wbr/>Per-<wbr/>Statement and <wbr/>Commit <wbr/>Latency (<wbr/>R1; fragmentation plan, deployed)</span></a></li>
+<li><a href="#offline-rows-per-event-and-geometry-e0-e3-node-billing-rule-unverified"><span>Offline <wbr/>Rows per <wbr/>Event and <wbr/>Geometry (<wbr/>E0, <wbr/>E3; <wbr/>Node, billing rule unverified)</span></a></li>
+<li><a href="#compression-e2-e4-x6-node-and-local-workerd"><span>Compression (<wbr/>E2, <wbr/>E4, <wbr/>X6; <wbr/>Node and local workerd)</span></a></li>
+<li><a href="#facade-overhead-on-keels-statements-k3-x14-node-nodesqlite-adapter-with-a-statement-cache"><span>Facade <wbr/>Overhead on <wbr/>Keel&#39;s <wbr/>Statements (<wbr/>K3, <wbr/>X14; <wbr/>Node, node:sqlite adapter with a statement cache)</span></a></li>
+<li><a href="#memory-and-conversion-time-d2-node-isolate-meter-is-plus-"><span>Memory and <wbr/>Conversion <wbr/>Time (<wbr/>D2, <wbr/>Node; isolate meter is  plus )</span></a></li>
+<li><a href="#keels-storage-profile-k2-read-only-k2-cites-the-worker-tree"><span>Keel&#39;s <wbr/>Storage <wbr/>Profile (<wbr/>K2, read-<wbr/>only; <wbr/>K2 cites the worker tree)</span></a></li>
+<li><a href="#shadow-certification-b1-deployed-lagoon-only"><span>Shadow <wbr/>Certification (<wbr/>B1; deployed, lagoon only)</span></a></li></ul></li>
+<li><a href="#what-was-tried-and-refuted"><span>What <wbr/>Was <wbr/>Tried and <wbr/>Refuted</span></a></li>
+<li><a href="#platform-limits"><span>Platform <wbr/>Limits</span></a></li>
+<li><a href="#instrument-rules"><span>Instrument <wbr/>Rules</span></a></li>
+<li><a href="#limits"><span>Limits</span></a></li></ul></div></details></div>
+<div class="site-menu">
+<nav class="tsd-navigation"><a href="../modules.html">@drupflare/durabledb - v1.0.0</a>
+<ul class="tsd-small-nested-navigation" id="tsd-nav-container">
+<li>Loading...</li></ul></nav></div></div></div><footer>
+<p class="tsd-generator">Generated using <a href="https://typedoc.org/" target="_blank">TypeDoc</a></p></footer>
+<div class="overlay"></div></body></html>

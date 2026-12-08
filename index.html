@@ -1,5 +1,5 @@
-<!DOCTYPE html><html class="default" lang="en" data-base="./"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>@drupflare/durabledb - v0.1.4</title><meta name="description" content="Documentation for @drupflare/durabledb"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="assets/style.css"/><link rel="stylesheet" href="assets/highlight.css"/><script defer src="assets/main.js"></script><script async src="assets/icons.js" id="tsd-icons-script"></script><script async src="assets/search.js" id="tsd-search-script"></script><script async src="assets/navigation.js" id="tsd-nav-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
-<div class="tsd-toolbar-contents container"><a href="index.html" class="title">@drupflare/durabledb - v0.1.4</a>
+<!DOCTYPE html><html class="default" lang="en" data-base="./"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>@drupflare/durabledb - v1.0.0</title><meta name="description" content="Documentation for @drupflare/durabledb"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="assets/style.css"/><link rel="stylesheet" href="assets/highlight.css"/><script defer src="assets/main.js"></script><script async src="assets/icons.js" id="tsd-icons-script"></script><script async src="assets/search.js" id="tsd-search-script"></script><script async src="assets/navigation.js" id="tsd-nav-script"></script><script async src="assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
+<div class="tsd-toolbar-contents container"><a href="index.html" class="title">@drupflare/durabledb - v1.0.0</a>
 <div id="tsd-toolbar-links"></div><button id="tsd-search-trigger" class="tsd-widget" aria-label="Search"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="assets/icons.svg#icon-search"></use></svg></button><dialog id="tsd-search" aria-label="Search"><input role="combobox" id="tsd-search-input" aria-controls="tsd-search-results" aria-autocomplete="list" aria-expanded="true" autocapitalize="off" autocomplete="off" placeholder="Search the docs" maxLength="100"/>
 <ul role="listbox" id="tsd-search-results"></ul>
 <div id="tsd-search-status" aria-live="polite" aria-atomic="true">
@@ -7,7 +7,7 @@
 <div class="container container-main">
 <div class="col-content">
 <div class="tsd-page-title">
-<h1>@drupflare/durabledb - v0.1.4</h1></div>
+<h1>@drupflare/durabledb - v1.0.0</h1></div>
 <div class="tsd-panel tsd-typography"><h1 id="🗄️-durabledb" class="tsd-anchor-link">🗄️ durabledb<a href="#🗄️-durabledb" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h1>
 <blockquote>
 <p>The real limits of Cloudflare Durable Object SQLite, encoded rather than documented</p>
@@ -16,19 +16,22 @@
 <a href="https://github.com/drupflare/durabledb/actions/workflows/prettier.yml"><img src="https://github.com/drupflare/durabledb/actions/workflows/prettier.yml/badge.svg" alt="Prettier"></a>
 <a href="https://codecov.io/gh/drupflare/durabledb"><img src="https://codecov.io/gh/drupflare/durabledb/branch/master/graph/badge.svg" alt="codecov"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"></a></p>
-<p><strong>A <code>ctx.storage.sql</code> host and a value codec that encode what the platform actually does, not
-what SQLite documents.</strong> <code>ctx.storage.sql</code> caps a statement at 100 bound parameters where
-local PDO allows 32,766, refuses a <code>LIKE</code> pattern over 50 bytes, has <strong>no named parameters
-at all</strong>, and reads integers above <strong>2^53</strong> lossily. Every one of those is a measured refusal
-from a deployed object, and every one has produced a defect that a local SQLite passed.</p>
+<p><strong>A <code>ctx.storage.sql</code> host and a value codec for Cloudflare Durable Object SQLite.</strong> The platform
+refuses some statements that SQLite accepts, and it returns some wide integers wrong without an
+error. durabledb turns each of those cases into a named refusal and gives you a codec that keeps
+values intact across the PHP boundary. An opt-in packed mode also reduces the number of billed rows.
+The measurements behind each figure are in <a href="documents/TECHNICAL_REPORT.html">TECHNICAL_REPORT.md</a>, and the
+packed mode recipes are in <a href="documents/ADVANCED_USAGE.html">ADVANCED_USAGE.md</a>.</p>
 <hr>
 <h2 id="📋-table-of-contents" class="tsd-anchor-link">📋 Table of Contents<a href="#📋-table-of-contents" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <ul>
 <li><a href="#-why">Why</a></li>
 <li><a href="#-install">Install</a></li>
+<li><a href="#-quick-start">Quick Start</a></li>
 <li><a href="#-limits">Limits</a></li>
 <li><a href="#-codec">Codec</a></li>
 <li><a href="#-bridge-contract">Bridge Contract</a></li>
+<li><a href="#-packed-mode">Packed Mode</a></li>
 <li><a href="#-api">API</a></li>
 <li><a href="#-testing">Testing</a></li>
 <li><a href="#-related-repositories">Related Repositories</a></li>
@@ -36,33 +39,32 @@ from a deployed object, and every one has produced a defect that a local SQLite 
 </ul>
 <hr>
 <h2 id="🎯-why" class="tsd-anchor-link">🎯 Why<a href="#🎯-why" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
-<p>A Durable Object's SQLite is a genuinely good home for a small database: strongly consistent,
-in the same isolate as the code, and synchronous to read so blocking callers compose with it.
-Then you write against it as though it were SQLite and it refuses things SQLite does not.</p>
-<p>The refusals are not documented as a set, they are not tunable, and each one fails in a
-different register: a thrown error for the parameter cap, a <strong>silently wrong number</strong> for a
-wide integer. A value that comes back wrong rather than erroring cannot be told apart from correct
-output until much later.</p>
-<p>So the limits live in code, as named constants and named refusals, with a test per limit.</p>
+<p>A Durable Object's SQLite database is strongly consistent, lives in the same isolate as your code,
+and reads synchronously. It also refuses some things that SQLite accepts. The refusals are not
+listed in one place and cannot be tuned. They also fail in different ways: a thrown error for a
+bound-parameter count, and a wrong number for a wide integer. A wrong value looks like a correct one
+until much later.</p>
+<p>durabledb keeps each limit in code as a named constant or a named refusal, with a test for it. A
+local SQLite accepts every case in the <a href="#-limits">Limits</a> table, so a local test suite cannot find
+these failures on its own.</p>
 <hr>
 <h2 id="📥-install" class="tsd-anchor-link">📥 Install<a href="#📥-install" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <pre><code class="sh"><span class="hl-0">bun</span><span class="hl-1"> </span><span class="hl-2">add</span><span class="hl-1"> </span><span class="hl-2">@drupflare/durabledb</span>
 </code><button type="button">Copy</button></pre>
 
-<p>Three entry points, and the split is not cosmetic:</p>
 <table>
 <thead>
 <tr>
 <th>Import</th>
-<th>Gives you</th>
-<th>Needs <code>@drupflare/cartridge</code></th>
+<th>Exports</th>
+<th>Imports <code>@drupflare/cartridge</code></th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>@drupflare/durabledb</code></td>
 <td>everything below</td>
-<td><strong>yes</strong></td>
+<td>yes</td>
 </tr>
 <tr>
 <td><code>@drupflare/durabledb/codec</code></td>
@@ -72,83 +74,97 @@ output until much later.</p>
 <tr>
 <td><code>@drupflare/durabledb/do-sqlite</code></td>
 <td><code>SiteDurableObject</code>, <code>toPositional</code>, <code>bindable</code></td>
-<td><strong>yes</strong></td>
+<td>yes</td>
 </tr>
 </tbody>
 </table>
-<p><code>src/do-sqlite.ts</code> imports <code>@drupflare/cartridge/gate</code> and <code>/mask</code>; <code>src/codec.ts</code> imports nothing at
-all, so a consumer that only needs the codec pays for no dependency. There is no deep import: the
-<code>exports</code> map is the whole surface, and <code>@drupflare/durabledb/src/codec.ts</code> is refused by the
-resolver.</p>
+<p>The codec entry does not import <code>@drupflare/cartridge</code>, so a bundle that uses only the codec does
+not include it. The <code>exports</code> map is the whole public surface. Deep imports such as
+<code>@drupflare/durabledb/src/codec.ts</code> do not resolve.</p>
+<hr>
+<h2 id="🚀-quick-start" class="tsd-anchor-link">🚀 Quick Start<a href="#🚀-quick-start" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<h3 id="subclass-the-durable-object" class="tsd-anchor-link">Subclass the Durable Object<a href="#subclass-the-durable-object" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>SiteDurableObject</code> is the Durable Object base class. Subclass it, export the class from your Worker
+entry point, and bind it in <code>wrangler.jsonc</code>:</p>
+<pre><code class="ts"><span class="hl-3">import</span><span class="hl-1"> { </span><span class="hl-4">SiteDurableObject</span><span class="hl-1"> } </span><span class="hl-3">from</span><span class="hl-1"> </span><span class="hl-2">&#39;@drupflare/durabledb/do-sqlite&#39;</span><span class="hl-1">;</span><br/><br/><span class="hl-3">export</span><span class="hl-1"> </span><span class="hl-5">class</span><span class="hl-1"> </span><span class="hl-6">Site</span><span class="hl-1"> </span><span class="hl-5">extends</span><span class="hl-1"> </span><span class="hl-6">SiteDurableObject</span><span class="hl-1"> {</span><br/><span class="hl-1">  </span><span class="hl-0">nodeTitle</span><span class="hl-1">(</span><span class="hl-4">id</span><span class="hl-1">: </span><span class="hl-6">number</span><span class="hl-1">): </span><span class="hl-6">string</span><span class="hl-1"> | </span><span class="hl-6">undefined</span><span class="hl-1"> {</span><br/><span class="hl-1">    </span><span class="hl-5">const</span><span class="hl-1"> { </span><span class="hl-7">rows</span><span class="hl-1"> } = </span><span class="hl-5">this</span><span class="hl-1">.</span><span class="hl-0">execSql</span><span class="hl-1">(</span><span class="hl-2">&#39;SELECT title FROM node WHERE id = :id&#39;</span><span class="hl-1">, { </span><span class="hl-4">id</span><span class="hl-1"> });</span><br/><span class="hl-1">    </span><span class="hl-3">return</span><span class="hl-1"> </span><span class="hl-4">rows</span><span class="hl-1">[</span><span class="hl-8">0</span><span class="hl-1">]?.</span><span class="hl-4">title</span><span class="hl-1"> </span><span class="hl-3">as</span><span class="hl-1"> </span><span class="hl-6">string</span><span class="hl-1"> | </span><span class="hl-6">undefined</span><span class="hl-1">;</span><br/><span class="hl-1">  }</span><br/><span class="hl-1">}</span>
+</code><button type="button">Copy</button></pre>
+
+<pre><code class="jsonc"><span class="hl-1">{</span><br/><span class="hl-1">  </span><span class="hl-9">&quot;durable_objects&quot;</span><span class="hl-1">: {</span><br/><span class="hl-1">    </span><span class="hl-9">&quot;bindings&quot;</span><span class="hl-1">: [{ </span><span class="hl-9">&quot;name&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;SITE&quot;</span><span class="hl-1">, </span><span class="hl-9">&quot;class_name&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;Site&quot;</span><span class="hl-1"> }]</span><br/><span class="hl-1">  },</span><br/><span class="hl-1">  </span><span class="hl-9">&quot;migrations&quot;</span><span class="hl-1">: [{ </span><span class="hl-9">&quot;tag&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;v1&quot;</span><span class="hl-1">, </span><span class="hl-9">&quot;new_sqlite_classes&quot;</span><span class="hl-1">: [</span><span class="hl-2">&quot;Site&quot;</span><span class="hl-1">] }]</span><br/><span class="hl-1">}</span>
+</code><button type="button">Copy</button></pre>
+
+<p><code>execSql</code> is synchronous, as the platform SQL API is. It accepts named parameters (<code>:id</code> with a
+<code>{ id }</code> map) or a positional array.</p>
+<h3 id="run-a-transaction" class="tsd-anchor-link">Run a Transaction<a href="#run-a-transaction" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>execTxn</code> replays a list of statements inside one <code>transactionSync</code> and optionally runs one read
+inside the same transaction:</p>
+<pre><code class="ts"><span class="hl-0">addNode</span><span class="hl-1">(</span><span class="hl-4">title</span><span class="hl-1">: </span><span class="hl-4">string</span><span class="hl-1">) {</span><br/><span class="hl-1">	</span><span class="hl-5">const</span><span class="hl-1"> </span><span class="hl-7">result</span><span class="hl-1"> = </span><span class="hl-5">this</span><span class="hl-1">.</span><span class="hl-0">execTxn</span><span class="hl-1">({</span><br/><span class="hl-1">		</span><span class="hl-4">statements:</span><span class="hl-1"> [</span><br/><span class="hl-1">			{ </span><span class="hl-4">sql:</span><span class="hl-1"> </span><span class="hl-2">&#39;INSERT INTO node (title) VALUES (:title)&#39;</span><span class="hl-1">, </span><span class="hl-4">params:</span><span class="hl-1"> { </span><span class="hl-4">title</span><span class="hl-1"> } },</span><br/><span class="hl-1">			{ </span><span class="hl-4">sql:</span><span class="hl-1"> </span><span class="hl-2">&#39;UPDATE site SET node_count = node_count + 1 WHERE id = 1&#39;</span><span class="hl-1"> }</span><br/><span class="hl-1">		],</span><br/><span class="hl-1">		</span><span class="hl-4">read:</span><span class="hl-1"> { </span><span class="hl-4">sql:</span><span class="hl-1"> </span><span class="hl-2">&#39;SELECT COUNT(*) AS n FROM node&#39;</span><span class="hl-1"> }</span><br/><span class="hl-1">	});</span><br/><span class="hl-1">	</span><span class="hl-3">if</span><span class="hl-1"> (!</span><span class="hl-4">result</span><span class="hl-1">.</span><span class="hl-4">ok</span><span class="hl-1">) </span><span class="hl-3">throw</span><span class="hl-1"> </span><span class="hl-5">new</span><span class="hl-1"> </span><span class="hl-0">Error</span><span class="hl-1">(</span><span class="hl-4">result</span><span class="hl-1">.</span><span class="hl-4">error</span><span class="hl-1">);</span><br/><span class="hl-1">	</span><span class="hl-3">return</span><span class="hl-1"> </span><span class="hl-4">result</span><span class="hl-1">.</span><span class="hl-4">readResult</span><span class="hl-1">;</span><br/><span class="hl-1">}</span>
+</code><button type="button">Copy</button></pre>
+
+<h3 id="convert-named-parameters" class="tsd-anchor-link">Convert Named Parameters<a href="#convert-named-parameters" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Use <code>toPositional</code> when a caller needs the positional form itself:</p>
+<pre><code class="ts"><span class="hl-3">import</span><span class="hl-1"> { </span><span class="hl-4">toPositional</span><span class="hl-1"> } </span><span class="hl-3">from</span><span class="hl-1"> </span><span class="hl-2">&#39;@drupflare/durabledb/do-sqlite&#39;</span><span class="hl-1">;</span><br/><br/><span class="hl-5">const</span><span class="hl-1"> { </span><span class="hl-7">text</span><span class="hl-1">, </span><span class="hl-7">values</span><span class="hl-1"> } = </span><span class="hl-0">toPositional</span><span class="hl-1">(</span><span class="hl-2">&#39;SELECT * FROM node WHERE id = :id AND title = :title&#39;</span><span class="hl-1">, {</span><br/><span class="hl-1">  </span><span class="hl-4">id:</span><span class="hl-1"> </span><span class="hl-8">7</span><span class="hl-1">,</span><br/><span class="hl-1">  </span><span class="hl-4">title:</span><span class="hl-1"> </span><span class="hl-2">&#39;About&#39;</span><br/><span class="hl-1">});</span><br/><span class="hl-10">// text: &#39;SELECT * FROM node WHERE id = ? AND title = ?&#39;</span><br/><span class="hl-10">// values: [7, &#39;About&#39;]</span>
+</code><button type="button">Copy</button></pre>
+
+<h3 id="encode-values" class="tsd-anchor-link">Encode Values<a href="#encode-values" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>encode</code> produces a JSON-safe value. <code>decode</code> reverses it exactly:</p>
+<pre><code class="ts"><span class="hl-3">import</span><span class="hl-1"> { </span><span class="hl-4">decode</span><span class="hl-1">, </span><span class="hl-4">encode</span><span class="hl-1"> } </span><span class="hl-3">from</span><span class="hl-1"> </span><span class="hl-2">&#39;@drupflare/durabledb/codec&#39;</span><span class="hl-1">;</span><br/><br/><span class="hl-5">const</span><span class="hl-1"> </span><span class="hl-7">wire</span><span class="hl-1"> = </span><span class="hl-0">encode</span><span class="hl-1">({ </span><span class="hl-4">id:</span><span class="hl-1"> </span><span class="hl-8">1780000000000</span><span class="hl-1">, </span><span class="hl-4">seen:</span><span class="hl-1"> </span><span class="hl-5">new</span><span class="hl-1"> </span><span class="hl-0">Date</span><span class="hl-1">(</span><span class="hl-8">0</span><span class="hl-1">) });</span><br/><span class="hl-5">const</span><span class="hl-1"> </span><span class="hl-7">original</span><span class="hl-1"> = </span><span class="hl-0">decode</span><span class="hl-1">(</span><span class="hl-4">wire</span><span class="hl-1">);</span>
+</code><button type="button">Copy</button></pre>
+
 <hr>
 <h2 id="🧱-limits" class="tsd-anchor-link">🧱 Limits<a href="#🧱-limits" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
-<p>Each one broke something real. None is a conservative guess.</p>
+<p>Each value below is measured on a deployed Durable Object. The method is in
+<a href="documents/TECHNICAL_REPORT.html">TECHNICAL_REPORT.md</a>.</p>
 <table>
 <thead>
 <tr>
 <th>Limit</th>
 <th>Value</th>
-<th>What it broke</th>
+<th>What it means for a caller</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>bound parameters per statement</td>
 <td><strong>100</strong></td>
-<td>the cache write path; a cold <code>cache_discovery</code> set needed 574</td>
+<td>A statement with more bindings fails. Split large batches.</td>
 </tr>
 <tr>
 <td><code>LIKE</code> / <code>GLOB</code> pattern length</td>
 <td><strong>50 bytes</strong></td>
-<td>binds <strong>plain <code>LIKE</code></strong>, not only <code>GLOB</code>, so it is invisible to a caller</td>
+<td>Longer patterns fail, for plain <code>LIKE</code> as well as <code>GLOB</code>.</td>
 </tr>
 <tr>
 <td>bytes per record</td>
 <td><strong>2,199,995</strong></td>
-<td>a heap snapshot row</td>
+<td>A larger record fails. A large value can still be written in pieces with <code>col = col || ?</code>.</td>
 </tr>
 <tr>
 <td>statement text</td>
 <td><strong>100,000 chars</strong></td>
-<td>a chunked DDL replay</td>
+<td>A longer statement fails. Split long DDL into several statements.</td>
 </tr>
 <tr>
 <td>integer reads</td>
 <td><strong>lossy above 2^53</strong></td>
-<td>wrote <code>9007199254740993</code>, read back <code>9007199254740992</code></td>
+<td>Reads round above 2^53. Store wide integers as TEXT, or read them with <code>CAST(col AS TEXT)</code>.</td>
 </tr>
 <tr>
 <td>named parameters</td>
-<td><strong>none exist</strong></td>
-<td>every Drupal query; <code>toPositional()</code> converts them</td>
+<td><strong>none</strong></td>
+<td>The platform takes positional parameters only. <code>execSql</code> and <code>toPositional()</code> convert <code>:name</code> placeholders.</td>
 </tr>
 </tbody>
 </table>
-<p>Two carry a further consequence:</p>
-<p><strong>Writing a wide integer is exact; reading one is not.</strong> <code>ctx.storage.sql</code> hands INTEGER columns
-back as JS doubles, so the precision is gone before any consumer can see it. <code>CAST(col AS TEXT)</code>
-returns every digit, so the storage is fine; the loss is in the cursor. <code>UnreadableIntegerError</code>
-exists to make that a refusal rather than a wrong answer.</p>
-<p><strong>&quot;There is no smaller unit than a row&quot; is false</strong>, and it was this project's own unverified
-claim, believed for a while. Three 520 KB rows each overran the record cap and looked
-indivisible; SQLite builds a value across statements with <code>col = col || ?</code>.</p>
 <div class="tsd-alert tsd-alert-warning"><div class="tsd-alert-title"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><use href="assets/icons.svg#icon-alertWarning"></use></svg><span>Warning</span></div><p>
-<strong>Never widen a limit because a test passes.</strong> These came from a deployed object, and a local
-SQLite will happily accept all of them. If you think one is wrong, re-measure on a deployed
-worker and say so. Do not relax a guard.</p>
+Do not widen a limit because a local test passes. A local SQLite accepts every case above. If a
+limit looks wrong, measure it on a deployed object first.</p>
 </div>
+<p><code>bindable()</code> refuses a <code>BigInt</code> outside the safe integer range and throws <code>UnreadableIntegerError</code>.
+A JavaScript <code>number</code> above 2^53 has already lost precision before any database call sees it.</p>
 <hr>
 <h2 id="🔁-codec" class="tsd-anchor-link">🔁 Codec<a href="#🔁-codec" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
-<p>The consumer runtime is a <strong>32-bit</strong> PHP wasm build (<code>PHP_INT_SIZE</code> is 4), so any JS number at
-or above 2^31 wraps silently on the way in. Measured: <code>Date.now()</code> arrived in PHP as
-<code>-397708726</code> instead of ~1.78e12. Two instances were found separately, a timestamp and a node
-id, and finding two separately means the class was still open.</p>
-<p>The obvious fix, stringifying anything unsafe, <strong>is lossy in the other direction.</strong> PHP receives
-<code>&quot;1780000000000&quot;</code> and cannot tell whether that was an integer too large to represent or a
-genuine string; sending it back produces a string where a number belongs, and the corruption
-reappears one hop later.</p>
-<p>So values that cannot cross natively are wrapped in a tagged envelope instead of flattened, and
-<code>decode()</code> is the exact inverse of <code>encode()</code>:</p>
+<p><code>encode</code> and <code>decode</code> are exact inverses. A value that both sides represent exactly crosses without
+a wrapper. Any other value crosses in a tagged envelope:</p>
 <table>
 <thead>
 <tr>
@@ -179,20 +195,73 @@ reappears one hop later.</p>
 </tr>
 </tbody>
 </table>
-<p>Anything representable on both sides crosses unwrapped, so the common path costs nothing.</p>
+<p>The PHP side runs the <code>long64</code> build: 64-bit <code>zend_long</code> on 32-bit pointers, so <code>PHP_INT_SIZE</code> is 8.
+The codec still wraps integers at the 32-bit boundary. An integer between 2^31 and 2^53 therefore
+crosses in an envelope that <code>long64</code> does not need. This costs a few bytes and keeps a 32-bit build
+working.</p>
 <hr>
 <h2 id="🔗-bridge-contract" class="tsd-anchor-link">🔗 Bridge Contract<a href="#🔗-bridge-contract" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
-<p>Two entry points, and the second is the interesting one.</p>
-<pre><code class="ts"><span class="hl-0">execSql</span><span class="hl-1">(</span><span class="hl-3">sql</span><span class="hl-1">: </span><span class="hl-3">string</span><span class="hl-1">, </span><span class="hl-3">params</span><span class="hl-1">?: </span><span class="hl-3">SqlBindings</span><span class="hl-1">): </span><span class="hl-3">ExecSqlResult</span><br/><span class="hl-0">execTxn</span><span class="hl-1">(</span><span class="hl-3">req</span><span class="hl-1">: </span><span class="hl-3">TxnRequest</span><span class="hl-1">): </span><span class="hl-3">ExecTxnResult</span>
+<pre><code class="ts"><span class="hl-0">execSql</span><span class="hl-1">(</span><span class="hl-4">sql</span><span class="hl-1">: </span><span class="hl-4">string</span><span class="hl-1">, </span><span class="hl-4">params</span><span class="hl-1">?: </span><span class="hl-4">SqlBindings</span><span class="hl-1">): </span><span class="hl-4">ExecSqlResult</span><br/><span class="hl-0">execTxn</span><span class="hl-1">(</span><span class="hl-4">req</span><span class="hl-1">: </span><span class="hl-4">TxnRequest</span><span class="hl-1">): </span><span class="hl-4">ExecTxnResult</span>
 </code><button type="button">Copy</button></pre>
 
-<p><code>execTxn</code> runs a list of statements inside one <code>ctx.storage.transactionSync()</code>, optionally with
-a trailing read. <code>commit: false</code> runs them, evaluates the read inside the same transaction, then
-throws a private sentinel so the runtime rolls back, and <strong>still returns the results</strong>, which
-is what makes a speculative row count and insert id possible.</p>
-<p><code>ExecTxnResult</code> is a discriminated union rather than one shape with optionals: a
-failed replay has already been rolled back, so there are no results to read, and the
-discriminant is what stops a caller reading them anyway.</p>
+<p><code>execSql</code> returns <code>{ rows, rowsRead, rowsWritten, lastInsertRowid, changes }</code>.</p>
+<p><code>execTxn</code> runs its statements inside one <code>ctx.storage.transactionSync()</code>. With <code>commit: false</code>, it
+runs the statements, evaluates the read in the same transaction, and rolls back. It still returns
+the results, so a caller can read a speculative row count or insert id.</p>
+<p><code>ExecTxnResult</code> is a discriminated union. A failed replay has already rolled back, so it carries an
+<code>error</code> and no results.</p>
+<hr>
+<h2 id="📦-packed-mode" class="tsd-anchor-link">📦 Packed Mode<a href="#📦-packed-mode" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Packed mode runs tables in a bundled SQLite engine (wa-sqlite, SQLite 3.53.0). The engine stores its
+pages as BLOB rows in the object's own storage. A write to a packed table bills one row per BLOB row
+it writes, whatever the BLOB's size. Logical rows and index entries inside the engine do not add to
+the bill.</p>
+<p>On the two fixtures measured on deployed objects, packed mode billed about 5 and 8.5 times fewer rows
+than native. Each fixture had two runs per arm. See <a href="documents/TECHNICAL_REPORT.html">TECHNICAL_REPORT.md</a>.</p>
+<p>Packed mode is opt-in. Its open items are listed in <a href="documents/TECHNICAL_REPORT.html">TECHNICAL_REPORT.md</a>.
+Setup and operation are in <a href="documents/ADVANCED_USAGE.html">ADVANCED_USAGE.md</a>.</p>
+<h3 id="environment" class="tsd-anchor-link">Environment<a href="#environment" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Values</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DURABLEDB_FRAGMENT</code></td>
+<td>unset, <code>0</code>, <code>shadow</code>, <code>1</code></td>
+<td><code>1</code> runs packed tables in the engine. Unset and <code>0</code> run native, and a packed object converts back on its next construction. <code>shadow</code> answers from native and checks the packed side.</td>
+</tr>
+<tr>
+<td><code>DURABLEDB_NATIVE_PREFIX</code></td>
+<td>default <code>cfw_</code></td>
+<td>Tables with this prefix stay native. <code>__ddb_*</code> is always native.</td>
+</tr>
+<tr>
+<td><code>DURABLEDB_PACK</code></td>
+<td>comma list, default empty</td>
+<td>Host tables to run packed. Entries are exact names or <code>prefix*</code> patterns. A malformed list throws at construction, whatever the flag.</td>
+</tr>
+<tr>
+<td><code>DURABLEDB_SNAPSHOT</code></td>
+<td>optional R2 binding</td>
+<td>Receives a SQL dump of the native tables before a forward conversion. See <a href="documents/ADVANCED_USAGE.html#restore-a-snapshot">ADVANCED_USAGE.md</a>.</td>
+</tr>
+</tbody>
+</table>
+<p>Set the flag in <code>wrangler.jsonc</code>, with the <code>nodejs_compat</code> flag that segment compression needs:</p>
+<pre><code class="jsonc"><span class="hl-1">{</span><br/><span class="hl-1">  </span><span class="hl-9">&quot;compatibility_flags&quot;</span><span class="hl-1">: [</span><span class="hl-2">&quot;nodejs_compat&quot;</span><span class="hl-1">],</span><br/><span class="hl-1">  </span><span class="hl-9">&quot;vars&quot;</span><span class="hl-1">: {</span><br/><span class="hl-1">    </span><span class="hl-9">&quot;DURABLEDB_FRAGMENT&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;1&quot;</span><br/><span class="hl-1">  }</span><br/><span class="hl-1">}</span>
+</code><button type="button">Copy</button></pre>
+
+<h3 id="operating-packed-mode" class="tsd-anchor-link">Operating Packed Mode<a href="#operating-packed-mode" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><a href="documents/ADVANCED_USAGE.html">ADVANCED_USAGE.md</a> covers the rest: choosing packed tables, reverting, restoring a
+snapshot, shadow mode, the statistics fields, the differences from native, and a guard that works in
+both modes.</p>
+<p>Keep <code>nodejs_compat</code> on while a store holds deflated segments. Reading one without zlib throws
+<code>StoreCorruptError</code>.</p>
 <hr>
 <h2 id="🔧-api" class="tsd-anchor-link">🔧 API<a href="#🔧-api" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <table>
@@ -205,7 +274,11 @@ discriminant is what stops a caller reading them anyway.</p>
 <tbody>
 <tr>
 <td><code>SiteDurableObject</code></td>
-<td>the Durable Object; <code>execSql</code>, <code>execTxn</code>, <code>installBridge</code>, <code>nowMs</code></td>
+<td>the Durable Object base class: <code>execSql</code>, <code>execTxn</code>, <code>installBridge</code>, <code>nowMs</code></td>
+</tr>
+<tr>
+<td><code>SiteEnv</code></td>
+<td>the bindings and vars the class reads; the type declares <code>ASSETS</code> as required</td>
 </tr>
 <tr>
 <td><code>encode</code> / <code>decode</code></td>
@@ -221,11 +294,11 @@ discriminant is what stops a caller reading them anyway.</p>
 </tr>
 <tr>
 <td><code>toPositional(sql, params)</code></td>
-<td>rewrites named parameters, because the engine has none</td>
+<td>rewrites <code>:name</code> placeholders to <code>?</code> and returns <code>{ text, values }</code></td>
 </tr>
 <tr>
 <td><code>bindable(value)</code></td>
-<td>the one value transform <code>sql.exec()</code> needs; a JS <code>BigInt</code> is refused</td>
+<td>the value transform <code>sql.exec()</code> needs; refuses a <code>BigInt</code> past 2^53</td>
 </tr>
 <tr>
 <td><code>UnreadableIntegerError</code></td>
@@ -237,31 +310,31 @@ discriminant is what stops a caller reading them anyway.</p>
 </tr>
 <tr>
 <td><code>TxnRequest</code> / <code>TxnStatement</code> / <code>ExecTxnResult</code></td>
-<td>the replay contract above</td>
+<td>the transaction contract</td>
 </tr>
 <tr>
 <td><code>SqlBindings</code></td>
 <td><code>unknown[] | Record&lt;string, unknown&gt; | null</code></td>
 </tr>
+<tr>
+<td><code>Envelope</code> / <code>Encoded</code> / <code>HostSurface</code> / <code>GuardedSurface</code></td>
+<td>codec types</td>
+</tr>
 </tbody>
 </table>
 <hr>
 <h2 id="🧪-testing" class="tsd-anchor-link">🧪 Testing<a href="#🧪-testing" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
-<pre><code class="sh"><span class="hl-0">bun</span><span class="hl-1"> </span><span class="hl-2">run</span><span class="hl-1"> </span><span class="hl-2">typecheck</span><br/><span class="hl-0">bun</span><span class="hl-1"> </span><span class="hl-2">run</span><span class="hl-1"> </span><span class="hl-2">test</span><span class="hl-1"> </span><span class="hl-4"># 87 assertions across 3 specs</span><br/><span class="hl-0">bun</span><span class="hl-1"> </span><span class="hl-2">run</span><span class="hl-1"> </span><span class="hl-2">test:coverage</span>
+<pre><code class="sh"><span class="hl-0">bun</span><span class="hl-1"> </span><span class="hl-2">run</span><span class="hl-1"> </span><span class="hl-2">build:engine</span><br/><span class="hl-0">bun</span><span class="hl-1"> </span><span class="hl-2">run</span><span class="hl-1"> </span><span class="hl-2">typecheck</span><br/><span class="hl-0">bun</span><span class="hl-1"> </span><span class="hl-2">run</span><span class="hl-1"> </span><span class="hl-2">test</span><br/><span class="hl-0">bun</span><span class="hl-1"> </span><span class="hl-2">run</span><span class="hl-1"> </span><span class="hl-2">test:coverage</span>
 </code><button type="button">Copy</button></pre>
 
-<p><strong>87 passing, 0 failed</strong>, at a measured <strong>61.68% statements</strong> (<code>codec.ts</code> 82.29%, <code>do-sqlite.ts</code>
-49.69%: the Durable Object routes and <code>alarm()</code> need a real <code>ctx.storage.sql</code>, so they are covered
-in the consumer rather than here). The lane runs in <strong>node</strong>, not workerd, and coverage uses <code>provider: 'v8'</code>
-rather than <code>istanbul</code>. The sibling repositories split on exactly that axis: a workerd lane must use
-istanbul, because the v8 provider reads coverage off the Node inspector and attributes zero from
-inside the isolate; a node lane uses v8.</p>
+<p><code>build:engine</code> compiles the packed-mode engine and needs <code>emcc</code> and <code>tclsh</code> on the path. Typecheck,
+tests and typedoc all need the engine build first.</p>
 <p>Two rules the suite is built on:</p>
 <ul>
 <li><strong>The codec must round-trip.</strong> A codec that can decode a type it cannot encode is a bug to fix,
 not a test to skip.</li>
-<li><strong>Fail with a named refusal rather than truncating.</strong> A silently truncated value cannot be told
-apart from correct output until much later.</li>
+<li><strong>Fail with a named refusal rather than truncating.</strong> A truncated value cannot be told apart from
+a correct one until much later.</li>
 </ul>
 <hr>
 <h2 id="🔗-related-repositories" class="tsd-anchor-link">🔗 Related Repositories<a href="#🔗-related-repositories" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h2>
@@ -310,15 +383,27 @@ apart from correct output until much later.</li>
 <li><a href="#📋-table-of-contents"><span>📋 <wbr/>Table of <wbr/>Contents</span></a></li>
 <li><a href="#🎯-why"><span>🎯 <wbr/>Why</span></a></li>
 <li><a href="#📥-install"><span>📥 <wbr/>Install</span></a></li>
+<li><a href="#🚀-quick-start"><span>🚀 <wbr/>Quick <wbr/>Start</span></a></li>
+<li>
+<ul>
+<li><a href="#subclass-the-durable-object"><span>Subclass the <wbr/>Durable <wbr/>Object</span></a></li>
+<li><a href="#run-a-transaction"><span>Run a <wbr/>Transaction</span></a></li>
+<li><a href="#convert-named-parameters"><span>Convert <wbr/>Named <wbr/>Parameters</span></a></li>
+<li><a href="#encode-values"><span>Encode <wbr/>Values</span></a></li></ul></li>
 <li><a href="#🧱-limits"><span>🧱 <wbr/>Limits</span></a></li>
 <li><a href="#🔁-codec"><span>🔁 <wbr/>Codec</span></a></li>
 <li><a href="#🔗-bridge-contract"><span>🔗 <wbr/>Bridge <wbr/>Contract</span></a></li>
+<li><a href="#📦-packed-mode"><span>📦 <wbr/>Packed <wbr/>Mode</span></a></li>
+<li>
+<ul>
+<li><a href="#environment"><span>Environment</span></a></li>
+<li><a href="#operating-packed-mode"><span>Operating <wbr/>Packed <wbr/>Mode</span></a></li></ul></li>
 <li><a href="#🔧-api"><span>🔧 <wbr/>API</span></a></li>
 <li><a href="#🧪-testing"><span>🧪 <wbr/>Testing</span></a></li>
 <li><a href="#🔗-related-repositories"><span>🔗 <wbr/>Related <wbr/>Repositories</span></a></li>
 <li><a href="#📄-license"><span>📄 <wbr/>License</span></a></li></ul></div></details></div>
 <div class="site-menu">
-<nav class="tsd-navigation"><a href="modules.html">@drupflare/durabledb - v0.1.4</a>
+<nav class="tsd-navigation"><a href="modules.html">@drupflare/durabledb - v1.0.0</a>
 <ul class="tsd-small-nested-navigation" id="tsd-nav-container">
 <li>Loading...</li></ul></nav></div></div></div><footer>
 <p class="tsd-generator">Generated using <a href="https://typedoc.org/" target="_blank">TypeDoc</a></p></footer>
