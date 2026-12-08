@@ -4,10 +4,12 @@ import { codecGuard, decode, encode } from '../src/codec.js';
 /**
  * Ported from `scripts/test-codec.mjs` (43 hand-rolled assertions).
  *
- * The codec exists because PHP in this build is 32-bit (`PHP_INT_SIZE` 4) while every
- * interesting number crossing the bridge is not: a SQLite INTEGER is 64-bit, node ids
- * exceed 2^31, and `Date.now()` is ~1.78e12. Two holes were found in production paths and
- * both have a case here -- `Date.now()` wrapping to -397708726, and node ids above 2^31.
+ * The codec was built for a 32-bit PHP (`PHP_INT_SIZE` 4) while every interesting number
+ * crossing the bridge is not: a SQLite INTEGER is 64-bit, node ids exceed 2^31, and
+ * `Date.now()` is ~1.78e12. Two holes were found in production paths on that build and both
+ * have a case here -- `Date.now()` wrapping to -397708726, and node ids above 2^31. The
+ * shipping build is now long64 (`PHP_INT_SIZE` 8); the 32-bit boundary is kept so a 32-bit
+ * build still works.
  *
  * `toEqual` does the structural comparison the original hand-wrote, and it handles
  * `Uint8Array`, `Date`, `NaN` and nesting correctly, so the custom `eq()` is not carried

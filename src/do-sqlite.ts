@@ -323,10 +323,9 @@ export class SiteDurableObject {
 	 * reach it, wrapped in the codec.
 	 *
 	 * The codec matters here specifically: node IDs, file sizes and timestamps
-	 * all cross this boundary, PHP is 32-bit, and a SQLite INTEGER can exceed
-	 * 2^31. Handing back a raw JS number silently wraps it -- that is the bug
-	 * class the codec closes, and a database driver is where it would bite
-	 * hardest.
+	 * all cross this boundary, and a SQLite INTEGER can exceed 2^31. A 32-bit
+	 * PHP build wraps a raw JS number above that silently; the shipping long64
+	 * build does not, but the codec keeps the 32-bit boundary so both work.
 	 *
 	 * Both entry points run inside `withMask()`: they are JS frames under the PHP
 	 * stack, and a slice interrupt that fires there cannot suspend (see src/mask.js).
@@ -401,8 +400,8 @@ export class SiteDurableObject {
 
 	/**
 	 * Date.now() is not available at DO global scope in some contexts and the
-	 * value must also survive the 32-bit PHP boundary, so it is read here and
-	 * encoded by the codec on the way out rather than passed raw.
+	 * value is past 2^31, which a 32-bit PHP build would wrap, so it is read here
+	 * and encoded by the codec on the way out rather than passed raw.
 	 */
 	nowMs(): number {
 		return Date.now();

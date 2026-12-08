@@ -51,7 +51,9 @@ function base64ToBytes(b64: string): Uint8Array {
 }
 
 /**
- * Wraps a value so it survives the 32-bit boundary without losing its type.
+ * Wraps a value so it survives the PHP boundary without losing its type. Integers outside the
+ * int32 range are always wrapped, which keeps a 32-bit PHP build working; the 64-bit build does
+ * not need the wrap below 2^53 but accepts it.
  *
  * @param depth Recursion guard; cyclic structures are not supported.
  */
@@ -187,9 +189,10 @@ if (!function_exists('pw_decode')) {
 	/**
 	 * Inverse of the JS encode().
 	 *
-	 * An integer outside PHP's 32-bit range cannot be represented here, so it
-	 * comes back as an explicit ['__phpint' => '<digits>'] marker rather than a
-	 * bare string. That is deliberate: flattening it to a string forced
+	 * An integer outside the int32 range comes back as an explicit ['__phpint' => '<digits>']
+	 * marker rather than a bare string, so a 32-bit build stays correct. The shipping build is
+	 * 64-bit (long64), where the marker is unneeded below 2^53 but harmless. That is
+	 * deliberate: flattening it to a string forced
 	 * pw_encode() to guess from the digits whether a value had originally been a
 	 * number, and guessing turned the genuine string "007" into 7 and
 	 * "1780000000000" into a number. A type cannot be recovered from digits, so
