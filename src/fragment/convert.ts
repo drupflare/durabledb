@@ -555,8 +555,9 @@ function crossing(name: string, refs: string[], native: Set<string>): void {
 }
 
 /**
- * Native means not `__ddb_`, not `_cf_`, not `sqlite_`, and not the native prefix unless the list
- * claims the name. The same rule routing uses, so a table is on one side everywhere.
+ * Native means not `__ddb_`, not `_cf_`, not `__miniflare`, not `sqlite_`, and not the native prefix
+ * unless the list claims the name. `wrangler dev` keeps `__miniflare_do_name` in every object, and
+ * a conversion that moved it failed with "already in the packed store".
  */
 function isNativeName(name: string, nativePrefix: string, pack: PackList): boolean {
 	const n = name.toLowerCase();
@@ -564,6 +565,7 @@ function isNativeName(name: string, nativePrefix: string, pack: PackList): boole
 		n.startsWith('__ddb_') ||
 		(n.startsWith(nativePrefix.toLowerCase()) && !isPackListed(n, pack)) ||
 		n.startsWith('_cf_') ||
+		n.startsWith('__miniflare') ||
 		n.startsWith('sqlite_')
 	);
 }

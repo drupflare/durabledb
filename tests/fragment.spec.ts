@@ -2123,6 +2123,21 @@ INSERT INTO cfw_page VALUES (7);
 			expect(obj.sql.exec('SELECT count(*) AS c FROM titles').toArray()).toEqual([{ c: 3 }]);
 		});
 
+		it('leaves the miniflare name table native, which wrangler dev creates in every object', async () => {
+			const db = seeded();
+			db.exec('CREATE TABLE __miniflare_do_name (name TEXT)');
+			db.exec("INSERT INTO __miniflare_do_name VALUES ('site')");
+			const { obj, converted } = convertSite(db, { DURABLEDB_FRAGMENT: '1' });
+			await converted();
+			await obj.fragment!.ready();
+
+			expect(tablesIn(db)).toContain('__miniflare_do_name');
+			expect(JSON.parse(meta(db, 'tables'))).not.toContain('__miniflare_do_name');
+			expect(db.prepare('SELECT name FROM __miniflare_do_name').get()).toEqual({
+				name: 'site'
+			});
+		});
+
 		it('writes only store and meta rows during the conversion, and drops natively', async () => {
 			const db = seeded();
 			const spy = new SpySql(db);

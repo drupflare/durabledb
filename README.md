@@ -220,7 +220,7 @@ Setup and operation are in [ADVANCED_USAGE.md](ADVANCED_USAGE.md).
 | Variable                  | Values                    | Effect                                                                                                                                                                               |
 | ------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `DURABLEDB_FRAGMENT`      | unset, `0`, `shadow`, `1` | `1` runs packed tables in the engine. Unset and `0` run native, and a packed object converts back on its next construction. `shadow` answers from native and checks the packed side. |
-| `DURABLEDB_NATIVE_PREFIX` | default `cfw_`            | Tables with this prefix stay native. `__ddb_*` is always native.                                                                                                                     |
+| `DURABLEDB_NATIVE_PREFIX` | default `cfw_`            | Tables with this prefix stay native. `__ddb_*`, `_cf_*`, `__miniflare*` and `sqlite_*` are always native.                                                                            |
 | `DURABLEDB_PACK`          | comma list, default empty | Host tables to run packed. Entries are exact names or `prefix*` patterns. A malformed list throws at construction, whatever the flag.                                                |
 | `DURABLEDB_SNAPSHOT`      | optional R2 binding       | Receives a SQL dump of the native tables before a forward conversion. See [ADVANCED_USAGE.md](ADVANCED_USAGE.md#restore-a-snapshot).                                                 |
 
