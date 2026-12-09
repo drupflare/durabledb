@@ -448,6 +448,8 @@ export class PageStore {
 		flushBytesPeak: number;
 		compressed: boolean;
 		bytesSaved: number;
+		checksumEntries: number;
+		verifiedSegments: number;
 	} {
 		return {
 			segments: this.#liveCount.size,
@@ -464,7 +466,9 @@ export class PageStore {
 			stagedPeakBytes: this.#stagedPeak,
 			flushBytesPeak: this.#flushBytesPeak,
 			compressed: zlib() !== null,
-			bytesSaved: this.#bytesSaved
+			bytesSaved: this.#bytesSaved,
+			checksumEntries: this.#sums.size,
+			verifiedSegments: this.#verified.size
 		};
 	}
 
@@ -583,6 +587,8 @@ export class PageStore {
 		if (overwritten !== undefined) {
 			this.#memo.delete(overwritten);
 			this.#deflated.delete(overwritten);
+			this.#sums.delete(overwritten);
+			this.#verified.delete(overwritten);
 		}
 		this.#slotSeq.set(slot, seq);
 		this.#sums.set(seq, seg.checksum);
@@ -748,9 +754,13 @@ export class PageStore {
 	/** Writes one base fragment with its live pages applied; the segments' copies go dead. */
 	#foldFrag(frag: number): number {
 		const bytes = this.#fragBytes(frag);
-		const pages = [...this.#index]
-			.filter(([page, loc]) => this.#fragOf(page) === frag && loc.seq < this.#committedEnd())
-			.sort(([, a], [, b]) => a.seq - b.seq);
+		const pages: [number, Location][] = [];
+		for (const [page, loc] of this.#index) {
+			if (this.#fragOf(page) === frag && loc.seq < this.#committedEnd()) {
+				pages.push([page, loc]);
+			}
+		}
+		pages.sort(([, a], [, b]) => a.seq - b.seq);
 		// pages sorted by segment: one decoded segment is live at a time
 		const segs = new Map<number, Uint8Array>();
 		for (const [page, loc] of pages) {

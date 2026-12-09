@@ -129,6 +129,24 @@ function expectImage(store: PageStore, want: Image): void {
 }
 
 describe('PageStore', () => {
+	it('releases overwritten segment checksums while preserving live pages', () => {
+		const db = new DatabaseSync(':memory:');
+		const opts = { pageSize: PS, fragPages: 4, ringSlots: 4, cacheBytes: 0 };
+		const store = new PageStore(new NodeSql(db), opts);
+		store.open();
+		for (let i = 0; i < 80; i++) {
+			const page = new Uint8Array(PS).fill(i + 1);
+			store.write(i % 12, page);
+			store.flush();
+			expect(store.read(i % 12)).toEqual(page);
+			expect(store.stats().checksumEntries).toBeLessThanOrEqual(opts.ringSlots);
+			expect(store.stats().verifiedSegments).toBeLessThanOrEqual(opts.ringSlots);
+		}
+		const reopened = new PageStore(new NodeSql(db), opts);
+		reopened.open();
+		for (let p = 0; p < 12; p++) expect(reopened.read(p)).toEqual(store.read(p));
+	});
+
 	it('round trips random page histories, including after a fresh reopen', () => {
 		const db = new DatabaseSync(':memory:');
 		const sql = new NodeSql(db);
