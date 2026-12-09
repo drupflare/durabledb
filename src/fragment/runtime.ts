@@ -997,8 +997,14 @@ export class FragmentRuntime {
 			throw this.#storageFailure(store, e, staged);
 		}
 		if (DDL.has(leadingKeyword(sql) ?? '')) {
+			const before = this.#packed!;
 			this.#refreshSchema(engine, db);
-			this.#tablesDirty = true;
+			if (
+				before.size !== this.#packed!.size ||
+				[...before].some((name) => !this.#packed!.has(name))
+			) {
+				this.#tablesDirty = true;
+			}
 		}
 		this.#schedule();
 		return new PackedCursor(result, store.stats().faults - faults);
@@ -1139,8 +1145,17 @@ export class FragmentRuntime {
 
 	#mirror(sql: string, bindings: unknown[]): ExecResult {
 		const engine = this.#ensureStarted();
+		const ddl = DDL.has(leadingKeyword(sql) ?? '');
+		const names = () =>
+			JSON.stringify(
+				engine
+					.exec(this.#db!, PACKED_NAMES)
+					.rows.map((r) => r.name)
+					.sort()
+			);
+		const before = ddl ? names() : '';
 		const result = engine.exec(this.#db!, sql, bindings);
-		if (DDL.has(leadingKeyword(sql) ?? '')) this.#tablesDirty = true;
+		if (ddl && before !== names()) this.#tablesDirty = true;
 		this.#schedule();
 		return result;
 	}

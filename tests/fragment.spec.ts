@@ -1401,7 +1401,7 @@ describe('packed mode: review fixes', () => {
 
 	async function nodeSite() {
 		const db = new DatabaseSync(':memory:');
-		const { obj } = await packedSite(db);
+		const { obj, storage } = await packedSite(db);
 		obj.execSql('CREATE TABLE node (nid INTEGER PRIMARY KEY, title TEXT)');
 		obj.execSql('CREATE INDEX node_title_idx ON node (title)');
 		obj.execSql('CREATE TABLE node_log (n INTEGER)');
@@ -1410,7 +1410,7 @@ describe('packed mode: review fixes', () => {
 		);
 		obj.sql.exec('CREATE TABLE cfw_page (x INTEGER)');
 		await settle();
-		return { db, obj };
+		return { db, obj, storage };
 	}
 
 	const schemaNames = (obj: SiteDurableObject, type: string) =>
@@ -1698,6 +1698,29 @@ describe('packed mode: review fixes', () => {
 			await settle();
 			const row = db.prepare("SELECT v FROM __ddb_meta WHERE k = 'tables'").get();
 			expect(JSON.parse(String(row!.v))).toEqual(['node', 'node_log']);
+		});
+
+		it('writes the table list only when permanent table or view names change', async () => {
+			const { db, obj, storage } = await nodeSite();
+			await settle();
+			const exec = vi.spyOn(storage.sql, 'exec');
+			const writes = () =>
+				exec.mock.calls.filter(
+					([sql, key]) => sql.startsWith('INSERT INTO __ddb_meta') && key === 'tables'
+				).length;
+			obj.execSql('CREATE TEMP TABLE scratch (id INTEGER)');
+			await settle();
+			obj.execSql('CREATE INDEX node_extra ON node (title)');
+			await settle();
+			expect(writes()).toBe(0);
+			obj.execSql('CREATE TABLE added (id INTEGER)');
+			await settle();
+			expect(writes()).toBe(1);
+			obj.execSql('ALTER TABLE added RENAME TO renamed');
+			await settle();
+			expect(writes()).toBe(2);
+			const { obj: reopened } = await packedSite(db);
+			expect(reopened.execSql('SELECT * FROM renamed').rows).toEqual([]);
 		});
 
 		it('runs a native statement that has a column named like a packed table', async () => {
@@ -2866,6 +2889,16 @@ describe('shadow mode', () => {
 		expect(
 			onDb.prepare("SELECT name FROM sqlite_master WHERE name LIKE '__ddb_%'").all()
 		).toEqual([]);
+	});
+
+	it('does not count an unchanged table list for index creation in shadow mode', async () => {
+		const { obj } = await shadowSite(new DatabaseSync(':memory:'));
+		obj.execSql('CREATE TABLE node (nid INTEGER PRIMARY KEY, title TEXT)');
+		await settle();
+		const before = shadowOf(obj).wouldBeRows;
+		obj.execSql('CREATE INDEX node_title ON node (title)');
+		await settle();
+		expect(shadowOf(obj).wouldBeRows - before).toBe(1);
 	});
 
 	it('counts the rows a 50-row transaction would write against the native rows', async () => {
