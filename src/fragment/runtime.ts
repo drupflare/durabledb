@@ -1,3 +1,6 @@
+import { openStore, readTables, type StoreKind } from '../continuum/open.js';
+import { type AddressSpace, addressSpace } from '../continuum/space.js';
+import { type CapsuleOptions, CapsuleStore } from '../continuum/store.js';
 import { identifiers, leadingKeyword, scan } from '../sql-scan.js';
 import { buildPacked, type ConvertHost, forward, type Pass, reverse, unlist } from './convert.js';
 import {
@@ -32,11 +35,12 @@ import {
 	type ShadowStats
 } from './shadow.js';
 import {
+	type PackedStore,
 	PageStore,
 	type SqlLike,
 	StoreFlushError,
-	type StoreMark,
-	type StoreOptions
+	type StoreOptions,
+	type StoreStats
 } from './store.js';
 import { openPacked, takeVfsError } from './vfs.js';
 import engineModule from './wasm.js';
@@ -250,7 +254,7 @@ interface Frame {
 	// store writes when the frame opened; a rollback past a later write undoes them
 	writes: number;
 	// the store as the frame found it; null until the store exists
-	mark: StoreMark | null;
+	mark: object | null;
 }
 
 // counters of the store handles already dropped, so the object's totals survive a reopen
@@ -262,7 +266,7 @@ interface Carry {
 	bytesSaved: number;
 }
 
-function carried(carry: Carry, store: ReturnType<PageStore['stats']>): Carry {
+function carried(carry: Carry, store: StoreStats): Carry {
 	return {
 		writes: carry.writes + store.writes,
 		spills: carry.spills + store.spills,
@@ -281,9 +285,25 @@ export interface FragmentOptions {
 	// @internal: tests lower the limit to reach both sides without a large database
 	shadowMaxBytes?: number;
 	// @internal: tests lower the store budgets so a spill needs kilobytes, not megabytes
-	store?: StoreOptions;
+	store?: StoreOptions & CapsuleOptions;
+	/**
+	 * Format for a new store; an existing store keeps its format.
+	 * @since 1.1.0
+	 */
+	storeKind?: StoreKind;
+	/**
+	 * Lets the turn's implicit transaction carry packed pages with the native writes beside them, so a
+	 * native write and a transaction boundary no longer flush. Honoured on a capsule store only.
+	 * @since 1.1.0
+	 */
+	coalesce?: boolean;
 }
 
+/**
+ * Store, conversion, and shadow counters returned by `FragmentRuntime.stats()`.
+ *
+ * @since 1.1.0
+ */
 export interface FragmentStats {
 	engineStarted: boolean;
 	packedTables: number;
@@ -299,6 +319,41 @@ export interface FragmentStats {
 	flushBytesPeak: number;
 	compressed: boolean | null;
 	bytesSaved: number;
+	/**
+	 * Format of the open store, or `null` before it opens.
+	 * @since 1.1.0
+	 */
+	store: StoreKind | null;
+	/**
+	 * Capsule rows written by the store, or `null` for a page store.
+	 * @since 1.1.0
+	 */
+	capsuleRows: number | null;
+	/**
+	 * Capsule writes that only carried live data forward, or `null` for a page store.
+	 * @since 1.1.0
+	 */
+	compactionRows: number | null;
+	/**
+	 * Bytes of page images encoded, or `null` for a page store.
+	 * @since 1.1.0
+	 */
+	encodedBytes: number | null;
+	/**
+	 * Live bytes carried forward by capsule writes, or `null` for a page store.
+	 * @since 1.1.0
+	 */
+	carriedBytes: number | null;
+	/**
+	 * Page-1 changes elided when only the SQLite change counter differed, or `null` for a page store.
+	 * @since 1.1.0
+	 */
+	elided: number | null;
+	/**
+	 * Whether at least one `hold()` is active.
+	 * @since 1.1.0
+	 */
+	held: boolean;
 }
 
 // packed writes are not native rows written, so rowsWritten stays 0 unless a shadow passes native's
@@ -370,7 +425,12 @@ class PackedCursor {
 // a statement's shape plus its routing, which is dropped with the cache when the catalog changes
 type Cached = Shape & { named?: Side | null };
 
-// packed pages live in native rows; facade and ctxProxy route each statement to one engine
+/**
+ * Routes packed SQL and exposes the packed store owned by a site object.
+ * Access it through `SiteDurableObject.fragment` when packed or shadow mode is enabled.
+ *
+ * @since 1.1.0
+ */
 export class FragmentRuntime {
 	// execSql sets 'packed' while it runs; table-less statements then follow lastEngine
 	origin: Side = 'native';
@@ -398,7 +458,9 @@ export class FragmentRuntime {
 	#engine: Engine | null = null;
 	#engineReady: Promise<void>;
 	#db: number | null = null;
-	#store: PageStore | null = null;
+	#store: PackedStore | null = null;
+	// open hold() tokens; while any is open the scheduled flush waits for the last release
+	#holds = 0;
 	#packed: Set<string> | null = null;
 	// temp tables and views, and index and trigger names, of the open packed handle
 	#temps = new Set<string>();
@@ -458,7 +520,8 @@ export class FragmentRuntime {
 			nativePrefix: this.#opts.nativePrefix,
 			pack: this.#opts.pack,
 			id: this.#opts.id,
-			snapshot
+			snapshot,
+			storeKind: this.#opts.storeKind
 		};
 		try {
 			const run = pass === 'forward' ? forward : pass === 'reverse' ? reverse : unlist;
@@ -480,10 +543,62 @@ export class FragmentRuntime {
 		this.#drop();
 	}
 
+	/**
+	 * Keeps the scheduled flush back until the returned release runs, so the packed writes of several
+	 * turns can share a flush. Held writes are not guaranteed durable until release: use it where no
+	 * response depends on the held writes, such as a batch of fills one alarm drains. A native write
+	 * or `storage.sync()` still flushes what is held first, so ordering never depends on the hold.
+	 * Holds may be nested; the last release flushes, and each release is safe to call more than once.
+	 *
+	 * @returns A release function; call it in a `finally` block.
+	 * @since 1.1.0
+	 */
+	hold(): () => void {
+		this.#holds++;
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.#holds--;
+			if (this.#holds === 0) this.flush();
+		};
+	}
+
+	/**
+	 * Opens a binary page domain in a capsule store. Its changes share the store's flush with packed
+	 * SQL. Domain 0 belongs to SQLite; each other domain keeps the page size used when it was declared.
+	 *
+	 * @param domain - Positive integer identifying the domain.
+	 * @param pageSize - Page size in bytes, bounded by the capsule store's frame size.
+	 * @returns An address space for the domain.
+	 * @throws `StoreFlushError` if the packed store is not a capsule store.
+	 * @throws `RangeError` if the domain or page size is invalid or the page size has changed.
+	 * @since 1.1.0
+	 */
+	space(domain: number, pageSize: number): AddressSpace {
+		this.#ensureStarted();
+		const store = this.#store;
+		if (!(store instanceof CapsuleStore)) {
+			throw new StoreFlushError(
+				'address spaces need a capsule store; set DURABLEDB_STORE=capsules'
+			);
+		}
+		return addressSpace(store, domain, pageSize, () => this.#schedule());
+	}
+
+	/** Returns the current store and conversion counters. */
 	stats(): FragmentStats {
 		const store = this.#store?.stats();
 		const carry = this.#carry;
+		const capsule = this.#store instanceof CapsuleStore ? this.#store.stats() : null;
 		return {
+			store: this.#store === null ? null : capsule !== null ? 'capsules' : 'pages',
+			capsuleRows: capsule?.capsuleRows ?? null,
+			compactionRows: capsule?.compactionRows ?? null,
+			encodedBytes: capsule?.encodedBytes ?? null,
+			carriedBytes: capsule?.carriedBytes ?? null,
+			elided: capsule?.elided ?? null,
+			held: this.#holds > 0,
 			engineStarted: this.#db !== null,
 			packedTables: this.#shadow ? this.#shadowNames().size : this.#tables().size,
 			flushes: store?.flushes ?? null,
@@ -523,7 +638,16 @@ export class FragmentRuntime {
 	}
 
 	#writePending(): void {
-		this.#store!.flush();
+		const store = this.#store!;
+		// a capsule carries the table list itself, so a schema change costs no native row of its own
+		if (store instanceof CapsuleStore) {
+			if (this.#tablesDirty)
+				store.setMeta(TABLES_KEY, JSON.stringify([...(this.#packed ?? [])].sort()));
+			store.flush();
+			this.#tablesDirty = false;
+			return;
+		}
+		store.flush();
 		if (!this.#tablesDirty) return;
 		const tables = JSON.stringify([...(this.#packed ?? [])].sort());
 		this.#outer().exec(TABLES_UPSERT, TABLES_KEY, tables).toArray();
@@ -534,8 +658,10 @@ export class FragmentRuntime {
 	transactionSync<T>(fn: () => T): T {
 		if (this.#shadow === null) this.#beforeFrame();
 		const outermost = this.#frames.length === 0;
-		// a nested frame is undone after the native rollback, which removes the rows it wrote
+		// a nested frame is undone after the native rollback, which removes the rows it wrote; with
+		// coalescing the outermost one is too, since its store restores a mark rather than dropping
 		let failed = null as Frame | null;
+		const late = outermost && this.#coalescing();
 		try {
 			return this.#storage.transactionSync(() => {
 				const frame: Frame = {
@@ -554,7 +680,7 @@ export class FragmentRuntime {
 					out = fn();
 					this.#tolerant(() => this.#leave(frame));
 				} catch (e) {
-					if (outermost) this.#tolerant(() => this.#unwind(frame, true));
+					if (outermost && !late) this.#tolerant(() => this.#unwind(frame, true));
 					else failed = frame;
 					throw e;
 				} finally {
@@ -564,7 +690,7 @@ export class FragmentRuntime {
 			});
 		} catch (e) {
 			const frame = failed;
-			if (frame !== null) this.#tolerant(() => this.#unwind(frame, false));
+			if (frame !== null) this.#tolerant(() => this.#unwind(frame, late));
 			throw e;
 		}
 	}
@@ -715,7 +841,15 @@ export class FragmentRuntime {
 	}
 
 	#execNative(sql: string, bindings: unknown[]): ReturnType<SqlStorage['exec']> {
-		if (this.#pending() && this.#autocommit() && leadingKeyword(sql) !== 'select') {
+		// e9: writes without an intervening await commit together, so the microtask flush that follows
+		// lands in the same implicit transaction as this native write; a hold() turns that off
+		const coalesced = this.#coalescing() && this.#holds === 0;
+		if (
+			!coalesced &&
+			this.#pending() &&
+			this.#autocommit() &&
+			leadingKeyword(sql) !== 'select'
+		) {
 			this.flush();
 			if (this.#attempt === 'native') this.#before = this.#rowidOn('native');
 		}
@@ -1011,7 +1145,7 @@ export class FragmentRuntime {
 	}
 
 	// a store error inside a VFS callback reached sqlite as IOERR; the original is the one to report
-	#storageFailure(store: PageStore, error: unknown, staged: boolean): unknown {
+	#storageFailure(store: PackedStore, error: unknown, staged: boolean): unknown {
 		const original = takeVfsError(store);
 		if (original === undefined) return error;
 		if (staged && this.#frames.length === 0) {
@@ -1224,10 +1358,12 @@ export class FragmentRuntime {
 	}
 
 	#start(engine: Engine): void {
-		const store = new PageStore(this.#sqlLike(), {
-			...this.#opts.store,
-			inTransaction: () => this.#inTransaction()
-		});
+		const opts = { ...this.#opts.store, inTransaction: () => this.#inTransaction() };
+		// the shadow mirror emulates the page store's tables, so shadow mode keeps that format
+		const store =
+			this.#shadow !== null
+				? new PageStore(this.#sqlLike(), opts)
+				: openStore(this.#sqlLike(), opts, this.#opts.storeKind ?? 'pages');
 		try {
 			const created = store.open();
 			if (created && this.#shadow === null) {
@@ -1270,7 +1406,8 @@ export class FragmentRuntime {
 			throw new EngineNotReadyError('packed side was dropped inside this transaction');
 		}
 		if (this.#db !== null) this.#engineExec(`RELEASE ${frame.name}`);
-		this.flush();
+		if (this.#coalescing() && this.#frames.length === 1) this.#schedule();
+		else this.flush();
 	}
 
 	// runs inside the native frame for the outermost one, after its rollback for a nested one
@@ -1283,7 +1420,8 @@ export class FragmentRuntime {
 		// a native rollback removes rows this handle holds; the outermost frame reopens from the
 		// table, a nested one puts the store back as its mark has it
 		const wrote = frame.writes !== this.#writeCount();
-		const undoable = !outermost && frame.mark !== null && this.#shadow === null;
+		const undoable =
+			(!outermost || this.#coalescing()) && frame.mark !== null && this.#shadow === null;
 		if (frame.bootstrapped || (wrote && !undoable)) {
 			const gen = this.#gen;
 			this.#drop();
@@ -1313,7 +1451,8 @@ export class FragmentRuntime {
 	// pages the engine holds dirty must reach the store before a nested frame: a spill inside the
 	// frame writes rows that its rollback removes, and the restored store has to hold those pages
 	#beforeFrame(): void {
-		if (this.#frames.length === 0) {
+		// a capsule store restores a mark if the outermost frame fails, so the staged pages may stay
+		if (this.#frames.length === 0 && !this.#coalescing()) {
 			this.flush();
 			return;
 		}
@@ -1401,13 +1540,7 @@ export class FragmentRuntime {
 	// the table list before the engine starts, from the copy flush keeps in __ddb_meta
 	#nativeTables(): Set<string> {
 		const native = this.#native;
-		const hasMeta =
-			native
-				.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__ddb_meta'")
-				.toArray().length > 0;
-		if (!hasMeta) return new Set();
-		const row = native.exec('SELECT v FROM __ddb_meta WHERE k = ?', TABLES_KEY).toArray()[0];
-		return new Set(row === undefined ? [] : (JSON.parse(String(row.v)) as string[]));
+		return new Set(readTables({ exec: (sql, ...b) => native.exec(sql, ...b) }) ?? []);
 	}
 
 	#refreshSchema(engine: Engine, db: number): void {
@@ -1441,7 +1574,16 @@ export class FragmentRuntime {
 		return this.#store !== null && (this.#store.pending() || this.#tablesDirty);
 	}
 
+	#coalescing(): boolean {
+		return (
+			this.#opts.coalesce === true &&
+			this.#shadow === null &&
+			this.#store instanceof CapsuleStore
+		);
+	}
+
 	#schedule(): void {
+		if (this.#holds > 0) return;
 		if (this.#queued || !this.#autocommit()) return;
 		this.#queued = true;
 		queueMicrotask(() => {

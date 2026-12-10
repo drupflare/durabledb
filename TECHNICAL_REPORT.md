@@ -9,6 +9,7 @@ What `drupflare/durabledb` does, what the packed mode measured, and what it did 
 - [Architecture](#architecture)
 - [What Was Measured](#what-was-measured)
 - [What Was Tried and Refuted](#what-was-tried-and-refuted)
+- [Continuum (Format 3)](#continuum-format-3)
 - [Platform Limits](#platform-limits)
 - [Instrument Rules](#instrument-rules)
 - [Limits](#limits)
@@ -209,6 +210,130 @@ The simple_oauth lane did not run, because the drangler module was missing on pa
 - **A counter snapshot as the main upsert cost.** K3 guessed it was most of the cost. X14's profile put it at about 2 us of 70 us, so the guess was refuted.
 - **A static `node:zlib` import without `nodejs_compat`.** The Worker fails to start (E4, local workerd). The store uses `process.getBuiltinModule` instead.
 - **Forward conversion holding the whole database.** Q2 measured +342 MiB RSS at 16.4 MiB, and an OOM under a 128 MiB heap cap. That was before X7. D2, after X7, found the isolate live set flat (see Memory and Conversion Time).
+
+## Continuum (Format 3)
+
+`DURABLEDB_STORE=capsules` replaces base fragments and the segment ring with capsules: one `__ddb_capsule(slot, seq, dir, data)` row per commit. Every figure below names its environment. None was read on a deployed object. The lab harness and its raw results are outside this repository; the lane names (E0 to E12) are the brief's.
+
+### Platform Facts It Rests On (local workerd 2026-12-08)
+
+| Probe                                                                                                                          | Result                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| E0: one BLOB of 1 KiB to 2,100 KiB, an overwrite of 2 MiB, one row with two BLOB columns                                       | 1 row each                                                                        |
+| E0: INSERT / UPDATE / DELETE                                                                                                   | 1 + indexes / 1 + indexes on a SET column (an unchanged value counts) / 1 per row |
+| E0b: rowid table with a TEXT, composite or UNIQUE key                                                                          | 2 rows per insert: the autoindex bills                                            |
+| E9: a write, then a second in the same turn, a microtask, or after `await Promise.resolve()`, then the process killed mid-turn | neither write on disk                                                             |
+| E9: the same with a real `setTimeout` between the writes                                                                       | only the first on disk                                                            |
+| E11: read and inflate one 64 KiB frame from a capsule row, against a raw 64 KiB BLOB                                           | 84 us against 31 us                                                               |
+| `nodejs_compat` zlib                                                                                                           | `deflateRawSync` with a preset dictionary, and zstd, are present                  |
+
+E0b disagrees with the worker's own index audit, which reads one charged row per insert into a cache bin. The bins the worker ships are `WITHOUT ROWID`, which accounts for it; the probe's table was a rowid table.
+
+E9 is what `DURABLEDB_COALESCE` rests on, and it is local only.
+
+### Rows (store-level driver and full runtime, Node; full runtime, local workerd)
+
+Same traces on every arm. State was digest-equal across arms on every workload. Host rows (`cfw_journal`, `cfw_meter`, `cfw_page`) are in the trace. Continuum arms run with `DURABLEDB_COALESCE=1` and `DURABLEDB_PACK=cfw_*`.
+
+| Workload (local workerd, E12, n=2, zero spread) |         Native |  v1 | Continuum |
+| ----------------------------------------------- | -------------: | --: | --------: |
+| module enable, five slices                      |          6,312 | 108 |         5 |
+| 15 content saves                                |          1,052 | 135 |        15 |
+| 30 cold page fills                              |          1,710 |  60 |        30 |
+| 30 warm authenticated views                     |             90 |  60 |        30 |
+| 60 fills, warmth mix                            |            264 |  83 |        60 |
+| 20 fills in one invocation under `hold()`       | not applicable |  34 |         1 |
+
+The Node billing estimator matched the workerd counter to one row on the module enable.
+
+E5 drew 40 random schemas (rowid, TEXT-key, composite and `WITHOUT ROWID` tables, 0 to 5 indexes, five write mixes, autocommit and transaction events). Pooled, 107,347 native rows became 1,466 on v1 and 1,227 on Continuum, with no state mismatch (Node). Per seed, native over Continuum ranged from 1.4 to 321, median 48.7. The low end is seeds of one or two statements per event, where one row per event is already near native.
+
+Ablation on the module enable (Node, E3):
+
+| Arm                                             | Rows |
+| ----------------------------------------------- | ---: |
+| v1                                              |  108 |
+| v1 with host tables packed                      |   14 |
+| capsules                                        |   10 |
+| capsules, coalesced, outermost frame deferred   |    6 |
+| the same without deltas, or at 512 KiB capsules |    6 |
+| the same under a group commit of ten events     |    1 |
+
+Where host rows follow each authoritative write, as triggers would issue them, v1 bills 3,365 rows on the module enable because every journal row forces a flush. Coalescing alone gives 2,973, since the journal rows still bill natively. Packing the host tables gives 9 (E2, Node).
+
+### Bytes and Encoders (E4, Node)
+
+| Pages                                  | v1 XOR | full pages, frame deflate | copy/add, frame deflate | per-page deflate with the parent as dictionary |
+| -------------------------------------- | -----: | ------------------------: | ----------------------: | ---------------------------------------------: |
+| module enable, 856 pages               |  1.90x |                     3.99x |                   3.91x |                                          4.11x |
+| delete and reinsert churn, 1,922 pages |  5.04x |                     3.03x |                  17.77x |                                         14.31x |
+
+The router rebuild rewrites its pages wholesale, so a delta buys nothing there. That is why a delta is kept only below a quarter page.
+
+The same router slice as a logical changeset deflated to about half the page-level bytes. That matters only to a commit over one record (E10).
+
+### Keel-Shaped Paging (E6, Node, synthetic heap)
+
+A synthetic Zend-shaped heap of 64 KiB pages ran 4 cuts at 512 frames: 107 MiB of heap, 15,564 dirty evictions and 32,239 faults. It deflates 2.6x per page, below the 3.2x to 4.5x Folio read on real PHP heaps, so it is conservative.
+
+| Store                                                 |   Rows |
+| ----------------------------------------------------- | -----: |
+| `tiered` model, one row per page out of an 8 MiB pool | 33,664 |
+| `packed` model, eight-page groups, 3.41 pages per row |  4,559 |
+| capsules, pages encoded at eviction                   |     68 |
+
+Retiring the job's pages wrote one tombstone. The `packed` model's 3.41 pages per row sits inside the 2.9 to 4.7 the worker measured.
+
+The cost is CPU. In Node through the lab harness, which prepares every statement, a dirty eviction took 1.2 ms and a fault 0.7 ms. E11's local workerd fault is 84 us. The per-page delta encode is about 100 us warmed.
+
+### Long Horizon (E8, Node)
+
+600 mixed events (fills, saves, invalidations, config imports) wrote one row each, 600 in all against 27,387 native, with equal state.
+
+| Measure                  | Value     |
+| ------------------------ | --------- |
+| compaction-only capsules | 1         |
+| slots at the end         | 36        |
+| stored                   | 9.3 MiB   |
+| reopen                   | 32 ms     |
+| raw bytes carried        | 121.6 MiB |
+
+Two earlier carry policies lost on this run. A count target left 127 slots. Least-occupied-first churned 438 MiB. Tiered merging replaced both.
+
+### Latency (local workerd, E12, client wall clock per request)
+
+p50 per request, n=2 runs, milliseconds:
+
+| Workload                |         Native |   v1 | Continuum |
+| ----------------------- | -------------: | ---: | --------: |
+| module enable slice     |            5.0 | 51.8 |      41.5 |
+| content save            |            1.5 |  7.5 |       5.4 |
+| cold page fill          |            1.5 |  6.8 |       6.0 |
+| warm view               |           0.86 |  1.5 |       1.8 |
+| one fill                |           0.91 | 0.96 |      2.29 |
+| 20 fills under one hold | not applicable |   55 |        15 |
+
+Local workerd commits to a local disk, so native's figures here leave out the commit latency a deployed object pays. That was read at 19 to 21 ms across 4 to 1,200 rows, and it rises with bytes (see Deployed Per-Statement and Commit Latency). A single fill is slower on Continuum because `cfw_page` moves into the capsule path, and its 12 KB page is deflated in JavaScript.
+
+### Correctness Evidence (Node)
+
+- A fresh store opened over the same rows after every event read the same database as the live engine. That covered the Drupal mix and six random schemas at 256 KiB capsules forcing hundreds of carries.
+- `tests/continuum.spec.ts` passes, run through a vitest stand-in in the sandbox.
+- With the Continuum wiring in place, the existing `fragment.spec.ts`, `do-sqlite.spec.ts` and `codec.spec.ts` pass in default mode through the same stand-in.
+
+The repository's `bun run test` gate uses Vitest's Node environment; it does not exercise a Workers
+pool. Deployed durability and latency remain unmeasured for format 3.
+
+### Open Items
+
+1. **E9 deployed.** Coalescing needs the implicit-transaction boundary read on a deployed object before `DURABLEDB_COALESCE` is on anywhere that matters.
+2. **E0b against the shipped schema.** Rows per write must be read on the worker's `WITHOUT ROWID` bins.
+3. **Capsule commit latency deployed.** A capsule near the 2 MiB record carries the 58 ms commit the 2 MiB BLOB read.
+4. **CPU.** `#freeSlot` and `#recount` walk the index on every capsule write. Keel's eviction path decodes an anchor frame per page.
+5. **A no-delta or raw-frame mode for binary domains** where rows are not binding.
+6. **Conversion between formats.** A format 2 store stays format 2. Reverse, then forward with `DURABLEDB_STORE=capsules`, is the only path.
+7. **Shadow mode** compares a page store only.
+8. **Worker wiring.** Keel's `EpochPageStore` on `space()`, the journal on a packed table, and fills under `hold()` are not built.
 
 ## Platform Limits
 

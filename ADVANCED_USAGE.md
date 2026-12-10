@@ -28,6 +28,26 @@ so turning the flag off later reverts the site instead of hiding its tables.
 Each construction runs one conversion pass. A forward pass runs first. A pending reverse pass waits for
 the next construction when a forward pass is also due.
 
+## Choose a Store Format
+
+Set `DURABLEDB_STORE=capsules` alongside `DURABLEDB_FRAGMENT=1` to create a format 3 capsule store.
+The default, `pages`, creates a format 2 page store. The setting does not change an existing store:
+to change formats, revert to native, then enable packed mode again with the new setting. An invalid
+store value throws `StoreKindError` at construction.
+
+`DURABLEDB_COALESCE=1` defers capsule flushes across native writes and outer transaction boundaries.
+It applies only to capsule stores and is off by default. Its implicit transaction assumptions have
+been tested in local workerd, but not on a deployed object. See the report before enabling it.
+
+`fragment.hold()` returns a release function that delays scheduled packed flushes until all holds are
+released. Release it in a `finally` block. A native write or `storage.sync()` flushes held writes first.
+Do not acknowledge work whose durability depends on a hold before release.
+
+`fragment.space(domain, pageSize)` opens a binary address space on a capsule store. Domain 0 belongs
+to SQLite. `read(page)` returns a page, `write(page, bytes)` stages a whole page, `truncate(bytes)`
+changes its size, and `retire()` stages a tombstone for the domain. These changes share the store's
+flush with packed SQL. The page size cannot exceed the store's frame size.
+
 ## Choose Which Host Tables Pack
 
 `DURABLEDB_NATIVE_PREFIX` (default `cfw_`) keeps every table with that prefix native. Every other table
@@ -113,6 +133,9 @@ fields:
 | `conversionError`                                            | The last conversion failure, or `null`                                                   |
 | `stagedBytes`, `stagedPeakBytes`, `spills`, `flushBytesPeak` | Staged pages and spills within transactions                                              |
 | `compressed`, `bytesSaved`                                   | Whether zlib is available, and bytes deflate removed                                     |
+| `store`, `held`                                              | Open store format, and whether a hold is active                                          |
+| `capsuleRows`, `compactionRows`                              | Capsule writes and compaction-only capsule writes                                        |
+| `encodedBytes`, `carriedBytes`, `elided`                     | Page bytes encoded, live bytes carried, and page-1 counter-only commits elided           |
 | `shadow`                                                     | `disabled`, `events`, `reads`, `readMismatches`, `writeMismatches`, and related counters |
 
 Two gaps matter when you read these:

@@ -37,6 +37,50 @@ export interface StoreMark {
 	slotSeq: Map<number, number>;
 }
 
+/** Counters every packed store reports; `/__stats` and the runtime's totals read these. */
+export interface StoreStats {
+	segments: number;
+	flushes: number;
+	faults: number;
+	cacheBytes: number;
+	compactions: number;
+	fullFolds: number;
+	forcedFolds: number;
+	fragmentsFolded: number;
+	spills: number;
+	writes: number;
+	stagedBytes: number;
+	stagedPeakBytes: number;
+	flushBytesPeak: number;
+	compressed: boolean;
+	bytesSaved: number;
+	checksumEntries: number;
+	verifiedSegments: number;
+}
+
+/**
+ * The surface the VFS, the runtime and the conversion passes use. `PageStore` (format 2) and
+ * `CapsuleStore` (format 3, `src/continuum/store.ts`) implement it. A mark is opaque to callers.
+ */
+export interface PackedStore {
+	readonly pageSize: number;
+	open(): boolean;
+	size(): number;
+	read(pageNo: number): Uint8Array;
+	write(pageNo: number, data: Uint8Array): void;
+	truncate(bytes: number): void;
+	spill(): number;
+	stagedBytes(): number;
+	dirty(): number;
+	hasShrink(): boolean;
+	pending(): boolean;
+	flush(): { rows: number; segments: number; compacted: boolean };
+	discard(): void;
+	mark(): object;
+	restore(mark: object): void;
+	stats(): StoreStats;
+}
+
 export class StoreCorruptError extends Error {}
 export class StoreFlushError extends Error {}
 
@@ -83,7 +127,7 @@ interface Planned {
 	saved: number;
 }
 
-export class PageStore {
+export class PageStore implements PackedStore {
 	readonly pageSize: number;
 	readonly #fragPages: number;
 	readonly #ringSlots: number;
@@ -173,7 +217,11 @@ export class PageStore {
 	 * the staged pages come back. Call it after the native rollback of the frame: a spill in the
 	 * frame may have reused the slot of a segment that was live at the mark.
 	 */
-	restore(mark: StoreMark): void {
+	restore(mark: object): void {
+		this.#restore(mark as StoreMark);
+	}
+
+	#restore(mark: StoreMark): void {
 		this.#load(mark.nextSeq);
 		// a frame's spill may have overwritten a dead row; the rollback puts its old seq back
 		this.#slotSeq.clear();
@@ -432,25 +480,7 @@ export class PageStore {
 		this.#zeroFrom = Infinity;
 	}
 
-	stats(): {
-		segments: number;
-		flushes: number;
-		faults: number;
-		cacheBytes: number;
-		compactions: number;
-		fullFolds: number;
-		forcedFolds: number;
-		fragmentsFolded: number;
-		spills: number;
-		writes: number;
-		stagedBytes: number;
-		stagedPeakBytes: number;
-		flushBytesPeak: number;
-		compressed: boolean;
-		bytesSaved: number;
-		checksumEntries: number;
-		verifiedSegments: number;
-	} {
+	stats(): StoreStats {
 		return {
 			segments: this.#liveCount.size,
 			flushes: this.#flushes,

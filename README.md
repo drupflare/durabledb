@@ -217,12 +217,14 @@ Setup and operation are in [ADVANCED_USAGE.md](ADVANCED_USAGE.md).
 
 ### Environment
 
-| Variable                  | Values                    | Effect                                                                                                                                                                               |
-| ------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DURABLEDB_FRAGMENT`      | unset, `0`, `shadow`, `1` | `1` runs packed tables in the engine. Unset and `0` run native, and a packed object converts back on its next construction. `shadow` answers from native and checks the packed side. |
-| `DURABLEDB_NATIVE_PREFIX` | default `cfw_`            | Tables with this prefix stay native. `__ddb_*`, `_cf_*`, `__miniflare*` and `sqlite_*` are always native.                                                                            |
-| `DURABLEDB_PACK`          | comma list, default empty | Host tables to run packed. Entries are exact names or `prefix*` patterns. A malformed list throws at construction, whatever the flag.                                                |
-| `DURABLEDB_SNAPSHOT`      | optional R2 binding       | Receives a SQL dump of the native tables before a forward conversion. See [ADVANCED_USAGE.md](ADVANCED_USAGE.md#restore-a-snapshot).                                                 |
+| Variable                  | Values                     | Effect                                                                                                                                                                               |
+| ------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DURABLEDB_FRAGMENT`      | unset, `0`, `shadow`, `1`  | `1` runs packed tables in the engine. Unset and `0` run native, and a packed object converts back on its next construction. `shadow` answers from native and checks the packed side. |
+| `DURABLEDB_NATIVE_PREFIX` | default `cfw_`             | Tables with this prefix stay native. `__ddb_*`, `_cf_*`, `__miniflare*` and `sqlite_*` are always native.                                                                            |
+| `DURABLEDB_PACK`          | comma list, default empty  | Host tables to run packed. Entries are exact names or `prefix*` patterns. A malformed list throws at construction, whatever the flag.                                                |
+| `DURABLEDB_SNAPSHOT`      | optional R2 binding        | Receives a SQL dump of the native tables before a forward conversion. See [ADVANCED_USAGE.md](ADVANCED_USAGE.md#restore-a-snapshot).                                                 |
+| `DURABLEDB_STORE`         | unset, `pages`, `capsules` | What a new store is created as. `capsules` is the Continuum format (format 3). An existing store keeps its own format. Any other value throws `StoreKindError` at construction.      |
+| `DURABLEDB_COALESCE`      | unset, `1`                 | On a capsule store, packed pages ride the turn's implicit transaction with the native writes beside them, so native writes and transaction boundaries no longer flush.               |
 
 Set the flag in `wrangler.jsonc`, with the `nodejs_compat` flag that segment compression needs:
 
@@ -234,6 +236,32 @@ Set the flag in `wrangler.jsonc`, with the `nodejs_compat` flag that segment com
   }
 }
 ```
+
+### Continuum (format 3)
+
+`DURABLEDB_STORE=capsules` stores the packed engine's pages in capsule rows, holding
+the commit's pages as zero, full or copy/add delta entries in deflated frames, the packed table list and the
+store's own metadata. A commit bills one row while its encoded bytes fit one record, whatever it changed.
+Shrinking the database is a tombstone in the next capsule rather than a fold, and compaction moves live
+entries into the slack of a capsule a commit writes anyway, so it bills no row of its own.
+
+With `DURABLEDB_COALESCE=1` as well, a request that writes packed and native tables bills its native rows
+plus capsule rows. Packing the host tables can reduce the request to one row when its encoded changes
+fit in one capsule.
+
+Two host APIs come with it:
+
+| Call                               | What it does                                                                    |
+| ---------------------------------- | ------------------------------------------------------------------------------- |
+| `fragment.hold()`                  | returns a release; delays scheduled packed flushes until all holds are released |
+| `fragment.space(domain, pageSize)` | an `AddressSpace` whose pages commit in the same capsule as the SQL beside them |
+
+Held writes are not guaranteed durable until release. Native writes and `storage.sync()` flush them early.
+Use a hold on lanes where no response waits on the held writes, such as a batch of fills one alarm drains.
+`space().retire()` drops a whole domain as one tombstone.
+
+The figures, the environment each came from and what is still unmeasured on a deployed object are in
+[TECHNICAL_REPORT.md](TECHNICAL_REPORT.md#continuum-format-3).
 
 ### Operating Packed Mode
 
@@ -258,6 +286,8 @@ Keep `nodejs_compat` on while a store holds deflated segments. Reading one witho
 | `toPositional(sql, params)`                               | rewrites `:name` placeholders to `?` and returns `{ text, values }`           |
 | `bindable(value)`                                         | the value transform `sql.exec()` needs; refuses a `BigInt` past 2^53          |
 | `UnreadableIntegerError`                                  | a read above 2^53, refused rather than answered wrongly                       |
+| `StoreKindError`                                          | a `DURABLEDB_STORE` value other than `pages` or `capsules`                    |
+| `StoreKind` / `AddressSpace`                              | the store kinds, and the binary address space `fragment.space()` returns      |
 | `ExecSqlResult`                                           | `{ rows, rowsRead, rowsWritten, lastInsertRowid, changes }`                   |
 | `TxnRequest` / `TxnStatement` / `ExecTxnResult`           | the transaction contract                                                      |
 | `SqlBindings`                                             | `unknown[] \| Record<string, unknown> \| null`                                |

@@ -1,15 +1,19 @@
 import { Gate } from '@drupflare/cartridge/gate';
 import { withMask } from '@drupflare/cartridge/mask';
 import { decode, encode } from './codec';
+import { parseStoreKind } from './continuum/open.js';
 import { conversionPass } from './fragment/convert.js';
 import { packEntries, parsePackList, type PackList } from './fragment/route.js';
 import { FragmentRuntime } from './fragment/runtime.js';
 import { leadingKeyword, scan } from './sql-scan.js';
 
+export { StoreKindError, type StoreKind } from './continuum/open.js';
+export type { AddressSpace } from './continuum/space.js';
 export { ConversionError } from './fragment/convert.js';
 export { EngineNotReadyError } from './fragment/engine.js';
 export { CrossEngineTriggerError, MixedEngineError, PackListError } from './fragment/route.js';
 export { PackedTransactionError } from './fragment/runtime.js';
+export type { FragmentRuntime, FragmentStats } from './fragment/runtime.js';
 export { StoreCorruptError, StoreFlushError } from './fragment/store.js';
 
 /**
@@ -68,6 +72,21 @@ export interface SiteEnv {
 	DURABLEDB_NATIVE_PREFIX?: string;
 	DURABLEDB_PACK?: string;
 	DURABLEDB_SNAPSHOT?: R2Bucket;
+	/**
+	 * Format for new packed stores. `capsules` selects format 3; unset, empty, or `pages` selects
+	 * format 2. Existing stores keep their format. Invalid values throw `StoreKindError`.
+	 *
+	 * @since 1.1.0
+	 */
+	DURABLEDB_STORE?: string;
+	/**
+	 * Set to `1` to defer capsule flushes across native writes and outer transaction boundaries.
+	 * Off by default and ignored for page stores. Its implicit transaction assumption has been tested
+	 * locally, but not on a deployed object.
+	 *
+	 * @since 1.1.0
+	 */
+	DURABLEDB_COALESCE?: string;
 }
 
 /** One statement's result, in the shape a PDO statement yields. */
@@ -154,6 +173,8 @@ export class SiteDurableObject {
 		const fragmentOn = env.DURABLEDB_FRAGMENT === '1';
 		const shadowOn = env.DURABLEDB_FRAGMENT === 'shadow';
 		const nativePrefix = env.DURABLEDB_NATIVE_PREFIX ?? 'cfw_';
+		// a bad store kind throws at construction, whatever the flag, like a malformed pack list
+		const storeKind = parseStoreKind(env.DURABLEDB_STORE);
 		// shadow reverses a converted site like flag-off; __ddb_* goes to the mirror only
 		const pass = conversionPass(ctx.storage.sql, nativePrefix, fragmentOn, this.pack);
 		if (fragmentOn || shadowOn || pass !== null) {
@@ -162,6 +183,8 @@ export class SiteDurableObject {
 				pack: this.pack,
 				id: ctx.id,
 				shadow: shadowOn,
+				storeKind,
+				coalesce: env.DURABLEDB_COALESCE === '1',
 				outer: () => ({
 					exec: (sql: string, ...bindings: unknown[]) => {
 						const cursor = this.sql.exec(sql, ...bindings);

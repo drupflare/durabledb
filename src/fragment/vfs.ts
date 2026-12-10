@@ -1,5 +1,5 @@
 import type { Engine } from './engine.js';
-import type { PageStore } from './store.js';
+import type { PackedStore as PageStore } from './store.js';
 
 export class PageVfsError extends Error {
 	constructor(message: string) {

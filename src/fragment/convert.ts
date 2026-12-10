@@ -1,8 +1,10 @@
 import { decode, encode } from '../codec.js';
+import { openStore, readTables, STORE_TABLES, type StoreKind } from '../continuum/open.js';
+import { CapsuleStore } from '../continuum/store.js';
 import { identifiers } from '../sql-scan.js';
 import type { Engine, SqlValue } from './engine.js';
 import { isPackListed, type PackList } from './route.js';
-import { PageStore, type SqlLike } from './store.js';
+import type { PackedStore, SqlLike } from './store.js';
 import { openPacked } from './vfs.js';
 
 export class ConversionError extends Error {
@@ -37,6 +39,8 @@ export interface ConvertHost {
 	readonly pack: PackList;
 	readonly id: DurableObjectId;
 	readonly snapshot?: R2Bucket;
+	/** What a new store is created as; an existing store keeps its own format. */
+	readonly storeKind?: StoreKind;
 }
 
 const SNAPSHOT_FORMAT = 2;
@@ -87,7 +91,7 @@ export function conversionPass(
 	if (!flagOn && (meta.has('format') || meta.has('mode'))) return 'reverse';
 	const packedSide = names.some((name) => !isNativeName(name, nativePrefix, pack));
 	if (flagOn && packedSide) return 'forward';
-	const packed = JSON.parse(meta.get(TABLES_META) ?? '[]') as string[];
+	const packed = readTables(nativeSql(native)) ?? [];
 	return flagOn && unlistedFrom(packed, nativePrefix, pack).length > 0 ? 'unlist' : null;
 }
 
@@ -98,7 +102,7 @@ export function conversionPass(
 export function buildPacked(
 	native: SqlStorage,
 	engine: Engine,
-	store: PageStore,
+	store: PackedStore,
 	vfs: string,
 	nativePrefix: string,
 	pack: PackList
@@ -117,7 +121,7 @@ export function buildPacked(
  * Copies the planned schema and rows into `target`. The staged pages of `store` are written out
  * as the copy goes, so a large table never sits whole in memory.
  */
-function populate(source: Db, target: Db, plan: Packed, store: PageStore): void {
+function populate(source: Db, target: Db, plan: Packed, store: PackedStore): void {
 	const names = new Set([...plan.tables, ...plan.views].map((o) => o.name));
 	const tableInfo = plan.tables.map((o) => tableOf(source, o.name, o.sql ?? ''));
 	// a table that cannot convert fails before any row is copied
@@ -132,7 +136,7 @@ function populate(source: Db, target: Db, plan: Packed, store: PageStore): void 
 	store.flush();
 }
 
-function copyTable(source: Db, target: Db, t: Table, store: PageStore): void {
+function copyTable(source: Db, target: Db, t: Table, store: PackedStore): void {
 	for (const batch of batches(source, t)) {
 		insertRows(target, t, batch, false);
 		if (store.dirty() >= FLUSH_PAGES) store.flush();
@@ -182,11 +186,13 @@ function forwardInPlace(host: ConvertHost, meta: Record<string, string | number>
 			schemaObjects(native),
 			(name) => !isNativeName(name, host.nativePrefix, host.pack)
 		);
-		const store = new PageStore(nativeSql(host.native), {});
+		const store = openStore(nativeSql(host.native), {}, host.storeKind ?? 'pages');
 		store.open();
 		const target = engineDb(host.engine, openPacked(host.engine, store, SCRATCH_VFS));
 		populate(native, target, plan, store);
-		retireNative(native, plan, { ...meta, ...conversionMeta(plan) });
+		const converted = conversionMeta(plan);
+		retireNative(native, plan, { ...meta, ...converted });
+		carryTables(store, String(converted.tables));
 	});
 }
 
@@ -202,7 +208,7 @@ function importStray(host: ConvertHost): void {
 	);
 	if (plan.tables.length === 0 && plan.views.length === 0) return;
 	host.storage.transactionSync(() => {
-		const store = new PageStore(nativeSql(host.native), {});
+		const store = openStore(nativeSql(host.native), {}, host.storeKind ?? 'pages');
 		store.open();
 		const target = engineDb(host.engine, openPacked(host.engine, store, SCRATCH_VFS));
 		const taken = new Set(
@@ -217,11 +223,18 @@ function importStray(host: ConvertHost): void {
 			);
 		}
 		populate(native, target, plan, store);
-		const row = native.rows("SELECT v FROM __ddb_meta WHERE k = 'tables'")[0];
-		const have = row === undefined ? [] : (JSON.parse(String(row.v)) as string[]);
-		const tables = [...new Set([...have, ...movedNames(plan)])].sort();
-		retireNative(native, plan, { mode: 'packed', tables: JSON.stringify(tables) });
+		const have = readTables(nativeSql(host.native)) ?? [];
+		const tables = JSON.stringify([...new Set([...have, ...movedNames(plan)])].sort());
+		retireNative(native, plan, { mode: 'packed', tables });
+		carryTables(store, tables);
 	});
+}
+
+// a capsule store's newest capsule states the table list; it has to agree with the meta row just written
+function carryTables(store: PackedStore, tables: string): void {
+	if (!(store instanceof CapsuleStore)) return;
+	store.setMeta(TABLES_META, tables);
+	store.flush();
 }
 
 function movedNames(plan: Packed): string[] {
@@ -252,7 +265,7 @@ function storeExists(native: Db): boolean {
  */
 export async function reverse(host: ConvertHost): Promise<void> {
 	const native = nativeDb(host.native);
-	const store = new PageStore(nativeSql(host.native), {});
+	const store = openStore(nativeSql(host.native), {}, host.storeKind ?? 'pages');
 	store.open();
 	const engine = engineDb(host.engine, openPacked(host.engine, store, SCRATCH_VFS));
 	const plan = packedObjects(
@@ -279,8 +292,8 @@ export async function reverse(host: ConvertHost): Promise<void> {
 	});
 	verifyCounts(engine, native, tableInfo);
 	host.storage.transactionSync(() => {
-		for (const name of ['__ddb_base', '__ddb_log', '__ddb_meta'])
-			native.run(`DROP TABLE ${q(name)}`);
+		for (const name of STORE_TABLES)
+			if (hasSchema(native, name)) native.run(`DROP TABLE ${q(name)}`);
 	});
 }
 
@@ -292,7 +305,7 @@ export async function reverse(host: ConvertHost): Promise<void> {
  */
 export async function unlist(host: ConvertHost): Promise<void> {
 	const native = nativeDb(host.native);
-	const store = new PageStore(nativeSql(host.native), {});
+	const store = openStore(nativeSql(host.native), {}, host.storeKind ?? 'pages');
 	store.open();
 	const engine = engineDb(host.engine, openPacked(host.engine, store, SCRATCH_VFS));
 
@@ -325,9 +338,15 @@ export async function unlist(host: ConvertHost): Promise<void> {
 	host.storage.transactionSync(() => {
 		for (const obj of plan.views) engine.run(`DROP VIEW ${q(obj.name)}`);
 		for (const obj of plan.tables) engine.run(`DROP TABLE ${q(obj.name)}`);
+		const left = JSON.stringify(
+			engine
+				.rows(PACKED_LIST)
+				.map((r) => String(r.name))
+				.sort()
+		);
+		if (store instanceof CapsuleStore) store.setMeta(TABLES_META, left);
 		store.flush();
-		const left = engine.rows(PACKED_LIST).map((r) => String(r.name));
-		writeMeta(native, TABLES_META, JSON.stringify(left.sort()));
+		writeMeta(native, TABLES_META, left);
 		native.run('DELETE FROM __ddb_meta WHERE k = ?', [UNLIST]);
 	});
 }
@@ -384,6 +403,8 @@ function copyBack(
 
 /** Moves on every packed commit: a flush takes a higher log seq, and compaction raises `compacted`. */
 function packedPosition(db: Db): number {
+	if (hasSchema(db, '__ddb_capsule'))
+		return Number(db.rows('SELECT max(seq) AS s FROM __ddb_capsule')[0]?.s ?? 0);
 	const top = db.rows('SELECT max(seq) AS s FROM __ddb_log')[0];
 	const compacted = db.rows("SELECT v FROM __ddb_meta WHERE k = 'compacted'")[0];
 	return Math.max(Number(top?.s ?? 0), Number(compacted?.v ?? 0));
@@ -407,8 +428,15 @@ function abandonCopies(host: ConvertHost, names: string[], key: string): void {
 
 /** The packed-side table list the runtime keeps in meta `tables`. */
 function packedNames(db: Db): string[] {
-	const row = db.rows('SELECT v FROM __ddb_meta WHERE k = ?', [TABLES_META])[0];
-	return row === undefined ? [] : (JSON.parse(String(row.v)) as string[]);
+	return (
+		readTables({
+			exec: (sql: string, ...b: unknown[]) => ({
+				toArray: () => db.rows(sql, b),
+				rowsWritten: 0,
+				rowsRead: 0
+			})
+		}) ?? []
+	);
 }
 
 /** The packed names the list no longer claims, which the native prefix claims: they move back. */
