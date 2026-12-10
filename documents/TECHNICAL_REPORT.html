@@ -1,5 +1,5 @@
-<!DOCTYPE html><html class="default" lang="en" data-base="../"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>TECHNICAL_REPORT | @drupflare/durabledb - v1.0.1</title><meta name="description" content="Documentation for @drupflare/durabledb"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="../assets/style.css"/><link rel="stylesheet" href="../assets/highlight.css"/><script defer src="../assets/main.js"></script><script async src="../assets/icons.js" id="tsd-icons-script"></script><script async src="../assets/search.js" id="tsd-search-script"></script><script async src="../assets/navigation.js" id="tsd-nav-script"></script><script async src="../assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
-<div class="tsd-toolbar-contents container"><a href="../index.html" class="title">@drupflare/durabledb - v1.0.1</a>
+<!DOCTYPE html><html class="default" lang="en" data-base="../"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>TECHNICAL_REPORT | @drupflare/durabledb - v1.1.0</title><meta name="description" content="Documentation for @drupflare/durabledb"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="../assets/style.css"/><link rel="stylesheet" href="../assets/highlight.css"/><script defer src="../assets/main.js"></script><script async src="../assets/icons.js" id="tsd-icons-script"></script><script async src="../assets/search.js" id="tsd-search-script"></script><script async src="../assets/navigation.js" id="tsd-nav-script"></script><script async src="../assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
+<div class="tsd-toolbar-contents container"><a href="../index.html" class="title">@drupflare/durabledb - v1.1.0</a>
 <div id="tsd-toolbar-links"></div><button id="tsd-search-trigger" class="tsd-widget" aria-label="Search"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-search"></use></svg></button><dialog id="tsd-search" aria-label="Search"><input role="combobox" id="tsd-search-input" aria-controls="tsd-search-results" aria-autocomplete="list" aria-expanded="true" autocapitalize="off" autocomplete="off" placeholder="Search the docs" maxLength="100"/>
 <ul role="listbox" id="tsd-search-results"></ul>
 <div id="tsd-search-status" aria-live="polite" aria-atomic="true">
@@ -18,6 +18,7 @@
 <li><a href="#architecture">Architecture</a></li>
 <li><a href="#what-was-measured">What Was Measured</a></li>
 <li><a href="#what-was-tried-and-refuted">What Was Tried and Refuted</a></li>
+<li><a href="#continuum-format-3">Continuum (Format 3)</a></li>
 <li><a href="#platform-limits">Platform Limits</a></li>
 <li><a href="#instrument-rules">Instrument Rules</a></li>
 <li><a href="#limits">Limits</a></li>
@@ -351,6 +352,296 @@
 <li><strong>A static <code>node:zlib</code> import without <code>nodejs_compat</code>.</strong> The Worker fails to start (E4, local workerd). The store uses <code>process.getBuiltinModule</code> instead.</li>
 <li><strong>Forward conversion holding the whole database.</strong> Q2 measured +342 MiB RSS at 16.4 MiB, and an OOM under a 128 MiB heap cap. That was before X7. D2, after X7, found the isolate live set flat (see Memory and Conversion Time).</li>
 </ul>
+<h2 id="continuum-format-3" class="tsd-anchor-link">Continuum (Format 3)<a href="#continuum-format-3" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p><code>DURABLEDB_STORE=capsules</code> replaces base fragments and the segment ring with capsules: one <code>__ddb_capsule(slot, seq, dir, data)</code> row per commit. Every figure below names its environment. None was read on a deployed object. The lab harness and its raw results are outside this repository; the lane names (E0 to E12) are the brief's.</p>
+<h3 id="platform-facts-it-rests-on-local-workerd-2026-12-08" class="tsd-anchor-link">Platform Facts It Rests On (local workerd 2026-12-08)<a href="#platform-facts-it-rests-on-local-workerd-2026-12-08" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<table>
+<thead>
+<tr>
+<th>Probe</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>E0: one BLOB of 1 KiB to 2,100 KiB, an overwrite of 2 MiB, one row with two BLOB columns</td>
+<td>1 row each</td>
+</tr>
+<tr>
+<td>E0: INSERT / UPDATE / DELETE</td>
+<td>1 + indexes / 1 + indexes on a SET column (an unchanged value counts) / 1 per row</td>
+</tr>
+<tr>
+<td>E0b: rowid table with a TEXT, composite or UNIQUE key</td>
+<td>2 rows per insert: the autoindex bills</td>
+</tr>
+<tr>
+<td>E9: a write, then a second in the same turn, a microtask, or after <code>await Promise.resolve()</code>, then the process killed mid-turn</td>
+<td>neither write on disk</td>
+</tr>
+<tr>
+<td>E9: the same with a real <code>setTimeout</code> between the writes</td>
+<td>only the first on disk</td>
+</tr>
+<tr>
+<td>E11: read and inflate one 64 KiB frame from a capsule row, against a raw 64 KiB BLOB</td>
+<td>84 us against 31 us</td>
+</tr>
+<tr>
+<td><code>nodejs_compat</code> zlib</td>
+<td><code>deflateRawSync</code> with a preset dictionary, and zstd, are present</td>
+</tr>
+</tbody>
+</table>
+<p>E0b disagrees with the worker's own index audit, which reads one charged row per insert into a cache bin. The bins the worker ships are <code>WITHOUT ROWID</code>, which accounts for it; the probe's table was a rowid table.</p>
+<p>E9 is what <code>DURABLEDB_COALESCE</code> rests on, and it is local only.</p>
+<h3 id="rows-store-level-driver-and-full-runtime-node-full-runtime-local-workerd" class="tsd-anchor-link">Rows (store-level driver and full runtime, Node; full runtime, local workerd)<a href="#rows-store-level-driver-and-full-runtime-node-full-runtime-local-workerd" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Same traces on every arm. State was digest-equal across arms on every workload. Host rows (<code>cfw_journal</code>, <code>cfw_meter</code>, <code>cfw_page</code>) are in the trace. Continuum arms run with <code>DURABLEDB_COALESCE=1</code> and <code>DURABLEDB_PACK=cfw_*</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Workload (local workerd, E12, n=2, zero spread)</th>
+<th style="text-align:right">Native</th>
+<th style="text-align:right">v1</th>
+<th style="text-align:right">Continuum</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>module enable, five slices</td>
+<td style="text-align:right">6,312</td>
+<td style="text-align:right">108</td>
+<td style="text-align:right">5</td>
+</tr>
+<tr>
+<td>15 content saves</td>
+<td style="text-align:right">1,052</td>
+<td style="text-align:right">135</td>
+<td style="text-align:right">15</td>
+</tr>
+<tr>
+<td>30 cold page fills</td>
+<td style="text-align:right">1,710</td>
+<td style="text-align:right">60</td>
+<td style="text-align:right">30</td>
+</tr>
+<tr>
+<td>30 warm authenticated views</td>
+<td style="text-align:right">90</td>
+<td style="text-align:right">60</td>
+<td style="text-align:right">30</td>
+</tr>
+<tr>
+<td>60 fills, warmth mix</td>
+<td style="text-align:right">264</td>
+<td style="text-align:right">83</td>
+<td style="text-align:right">60</td>
+</tr>
+<tr>
+<td>20 fills in one invocation under <code>hold()</code></td>
+<td style="text-align:right">not applicable</td>
+<td style="text-align:right">34</td>
+<td style="text-align:right">1</td>
+</tr>
+</tbody>
+</table>
+<p>The Node billing estimator matched the workerd counter to one row on the module enable.</p>
+<p>E5 drew 40 random schemas (rowid, TEXT-key, composite and <code>WITHOUT ROWID</code> tables, 0 to 5 indexes, five write mixes, autocommit and transaction events). Pooled, 107,347 native rows became 1,466 on v1 and 1,227 on Continuum, with no state mismatch (Node). Per seed, native over Continuum ranged from 1.4 to 321, median 48.7. The low end is seeds of one or two statements per event, where one row per event is already near native.</p>
+<p>Ablation on the module enable (Node, E3):</p>
+<table>
+<thead>
+<tr>
+<th>Arm</th>
+<th style="text-align:right">Rows</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>v1</td>
+<td style="text-align:right">108</td>
+</tr>
+<tr>
+<td>v1 with host tables packed</td>
+<td style="text-align:right">14</td>
+</tr>
+<tr>
+<td>capsules</td>
+<td style="text-align:right">10</td>
+</tr>
+<tr>
+<td>capsules, coalesced, outermost frame deferred</td>
+<td style="text-align:right">6</td>
+</tr>
+<tr>
+<td>the same without deltas, or at 512 KiB capsules</td>
+<td style="text-align:right">6</td>
+</tr>
+<tr>
+<td>the same under a group commit of ten events</td>
+<td style="text-align:right">1</td>
+</tr>
+</tbody>
+</table>
+<p>Where host rows follow each authoritative write, as triggers would issue them, v1 bills 3,365 rows on the module enable because every journal row forces a flush. Coalescing alone gives 2,973, since the journal rows still bill natively. Packing the host tables gives 9 (E2, Node).</p>
+<h3 id="bytes-and-encoders-e4-node" class="tsd-anchor-link">Bytes and Encoders (E4, Node)<a href="#bytes-and-encoders-e4-node" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<table>
+<thead>
+<tr>
+<th>Pages</th>
+<th style="text-align:right">v1 XOR</th>
+<th style="text-align:right">full pages, frame deflate</th>
+<th style="text-align:right">copy/add, frame deflate</th>
+<th style="text-align:right">per-page deflate with the parent as dictionary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>module enable, 856 pages</td>
+<td style="text-align:right">1.90x</td>
+<td style="text-align:right">3.99x</td>
+<td style="text-align:right">3.91x</td>
+<td style="text-align:right">4.11x</td>
+</tr>
+<tr>
+<td>delete and reinsert churn, 1,922 pages</td>
+<td style="text-align:right">5.04x</td>
+<td style="text-align:right">3.03x</td>
+<td style="text-align:right">17.77x</td>
+<td style="text-align:right">14.31x</td>
+</tr>
+</tbody>
+</table>
+<p>The router rebuild rewrites its pages wholesale, so a delta buys nothing there. That is why a delta is kept only below a quarter page.</p>
+<p>The same router slice as a logical changeset deflated to about half the page-level bytes. That matters only to a commit over one record (E10).</p>
+<h3 id="keel-shaped-paging-e6-node-synthetic-heap" class="tsd-anchor-link">Keel-Shaped Paging (E6, Node, synthetic heap)<a href="#keel-shaped-paging-e6-node-synthetic-heap" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>A synthetic Zend-shaped heap of 64 KiB pages ran 4 cuts at 512 frames: 107 MiB of heap, 15,564 dirty evictions and 32,239 faults. It deflates 2.6x per page, below the 3.2x to 4.5x Folio read on real PHP heaps, so it is conservative.</p>
+<table>
+<thead>
+<tr>
+<th>Store</th>
+<th style="text-align:right">Rows</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tiered</code> model, one row per page out of an 8 MiB pool</td>
+<td style="text-align:right">33,664</td>
+</tr>
+<tr>
+<td><code>packed</code> model, eight-page groups, 3.41 pages per row</td>
+<td style="text-align:right">4,559</td>
+</tr>
+<tr>
+<td>capsules, pages encoded at eviction</td>
+<td style="text-align:right">68</td>
+</tr>
+</tbody>
+</table>
+<p>Retiring the job's pages wrote one tombstone. The <code>packed</code> model's 3.41 pages per row sits inside the 2.9 to 4.7 the worker measured.</p>
+<p>The cost is CPU. In Node through the lab harness, which prepares every statement, a dirty eviction took 1.2 ms and a fault 0.7 ms. E11's local workerd fault is 84 us. The per-page delta encode is about 100 us warmed.</p>
+<h3 id="long-horizon-e8-node" class="tsd-anchor-link">Long Horizon (E8, Node)<a href="#long-horizon-e8-node" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>600 mixed events (fills, saves, invalidations, config imports) wrote one row each, 600 in all against 27,387 native, with equal state.</p>
+<table>
+<thead>
+<tr>
+<th>Measure</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>compaction-only capsules</td>
+<td>1</td>
+</tr>
+<tr>
+<td>slots at the end</td>
+<td>36</td>
+</tr>
+<tr>
+<td>stored</td>
+<td>9.3 MiB</td>
+</tr>
+<tr>
+<td>reopen</td>
+<td>32 ms</td>
+</tr>
+<tr>
+<td>raw bytes carried</td>
+<td>121.6 MiB</td>
+</tr>
+</tbody>
+</table>
+<p>Two earlier carry policies lost on this run. A count target left 127 slots. Least-occupied-first churned 438 MiB. Tiered merging replaced both.</p>
+<h3 id="latency-local-workerd-e12-client-wall-clock-per-request" class="tsd-anchor-link">Latency (local workerd, E12, client wall clock per request)<a href="#latency-local-workerd-e12-client-wall-clock-per-request" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>p50 per request, n=2 runs, milliseconds:</p>
+<table>
+<thead>
+<tr>
+<th>Workload</th>
+<th style="text-align:right">Native</th>
+<th style="text-align:right">v1</th>
+<th style="text-align:right">Continuum</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>module enable slice</td>
+<td style="text-align:right">5.0</td>
+<td style="text-align:right">51.8</td>
+<td style="text-align:right">41.5</td>
+</tr>
+<tr>
+<td>content save</td>
+<td style="text-align:right">1.5</td>
+<td style="text-align:right">7.5</td>
+<td style="text-align:right">5.4</td>
+</tr>
+<tr>
+<td>cold page fill</td>
+<td style="text-align:right">1.5</td>
+<td style="text-align:right">6.8</td>
+<td style="text-align:right">6.0</td>
+</tr>
+<tr>
+<td>warm view</td>
+<td style="text-align:right">0.86</td>
+<td style="text-align:right">1.5</td>
+<td style="text-align:right">1.8</td>
+</tr>
+<tr>
+<td>one fill</td>
+<td style="text-align:right">0.91</td>
+<td style="text-align:right">0.96</td>
+<td style="text-align:right">2.29</td>
+</tr>
+<tr>
+<td>20 fills under one hold</td>
+<td style="text-align:right">not applicable</td>
+<td style="text-align:right">55</td>
+<td style="text-align:right">15</td>
+</tr>
+</tbody>
+</table>
+<p>Local workerd commits to a local disk, so native's figures here leave out the commit latency a deployed object pays. That was read at 19 to 21 ms across 4 to 1,200 rows, and it rises with bytes (see Deployed Per-Statement and Commit Latency). A single fill is slower on Continuum because <code>cfw_page</code> moves into the capsule path, and its 12 KB page is deflated in JavaScript.</p>
+<h3 id="correctness-evidence-node" class="tsd-anchor-link">Correctness Evidence (Node)<a href="#correctness-evidence-node" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<ul>
+<li>A fresh store opened over the same rows after every event read the same database as the live engine. That covered the Drupal mix and six random schemas at 256 KiB capsules forcing hundreds of carries.</li>
+<li><code>tests/continuum.spec.ts</code> passes, run through a vitest stand-in in the sandbox.</li>
+<li>With the Continuum wiring in place, the existing <code>fragment.spec.ts</code>, <code>do-sqlite.spec.ts</code> and <code>codec.spec.ts</code> pass in default mode through the same stand-in.</li>
+</ul>
+<p>The repository's <code>bun run test</code> gate uses Vitest's Node environment; it does not exercise a Workers
+pool. Deployed durability and latency remain unmeasured for format 3.</p>
+<h3 id="open-items" class="tsd-anchor-link">Open Items<a href="#open-items" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<ol>
+<li><strong>E9 deployed.</strong> Coalescing needs the implicit-transaction boundary read on a deployed object before <code>DURABLEDB_COALESCE</code> is on anywhere that matters.</li>
+<li><strong>E0b against the shipped schema.</strong> Rows per write must be read on the worker's <code>WITHOUT ROWID</code> bins.</li>
+<li><strong>Capsule commit latency deployed.</strong> A capsule near the 2 MiB record carries the 58 ms commit the 2 MiB BLOB read.</li>
+<li><strong>CPU.</strong> <code>#freeSlot</code> and <code>#recount</code> walk the index on every capsule write. Keel's eviction path decodes an anchor frame per page.</li>
+<li><strong>A no-delta or raw-frame mode for binary domains</strong> where rows are not binding.</li>
+<li><strong>Conversion between formats.</strong> A format 2 store stays format 2. Reverse, then forward with <code>DURABLEDB_STORE=capsules</code>, is the only path.</li>
+<li><strong>Shadow mode</strong> compares a page store only.</li>
+<li><strong>Worker wiring.</strong> Keel's <code>EpochPageStore</code> on <code>space()</code>, the journal on a packed table, and fills under <code>hold()</code> are not built.</li>
+</ol>
 <h2 id="platform-limits" class="tsd-anchor-link">Platform Limits<a href="#platform-limits" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p>Each limit was measured on a deployed Durable Object. What each one broke:</p>
 <table>
@@ -475,11 +766,22 @@
 <li><a href="#keels-storage-profile-k2-read-only-k2-cites-the-worker-tree"><span>Keel&#39;s <wbr/>Storage <wbr/>Profile (<wbr/>K2, read-<wbr/>only; <wbr/>K2 cites the worker tree)</span></a></li>
 <li><a href="#shadow-certification-b1-deployed-lagoon-only"><span>Shadow <wbr/>Certification (<wbr/>B1; deployed, lagoon only)</span></a></li></ul></li>
 <li><a href="#what-was-tried-and-refuted"><span>What <wbr/>Was <wbr/>Tried and <wbr/>Refuted</span></a></li>
+<li><a href="#continuum-format-3"><span>Continuum (<wbr/>Format 3)</span></a></li>
+<li>
+<ul>
+<li><a href="#platform-facts-it-rests-on-local-workerd-2026-12-08"><span>Platform <wbr/>Facts <wbr/>It <wbr/>Rests <wbr/>On (local workerd 2026-<wbr/>12-<wbr/>08)</span></a></li>
+<li><a href="#rows-store-level-driver-and-full-runtime-node-full-runtime-local-workerd"><span>Rows (store-<wbr/>level driver and full runtime, <wbr/>Node; full runtime, local workerd)</span></a></li>
+<li><a href="#bytes-and-encoders-e4-node"><span>Bytes and <wbr/>Encoders (<wbr/>E4, <wbr/>Node)</span></a></li>
+<li><a href="#keel-shaped-paging-e6-node-synthetic-heap"><span>Keel-<wbr/>Shaped <wbr/>Paging (<wbr/>E6, <wbr/>Node, synthetic heap)</span></a></li>
+<li><a href="#long-horizon-e8-node"><span>Long <wbr/>Horizon (<wbr/>E8, <wbr/>Node)</span></a></li>
+<li><a href="#latency-local-workerd-e12-client-wall-clock-per-request"><span>Latency (local workerd, <wbr/>E12, client wall clock per request)</span></a></li>
+<li><a href="#correctness-evidence-node"><span>Correctness <wbr/>Evidence (<wbr/>Node)</span></a></li>
+<li><a href="#open-items"><span>Open <wbr/>Items</span></a></li></ul></li>
 <li><a href="#platform-limits"><span>Platform <wbr/>Limits</span></a></li>
 <li><a href="#instrument-rules"><span>Instrument <wbr/>Rules</span></a></li>
 <li><a href="#limits"><span>Limits</span></a></li></ul></div></details></div>
 <div class="site-menu">
-<nav class="tsd-navigation"><a href="../modules.html">@drupflare/durabledb - v1.0.1</a>
+<nav class="tsd-navigation"><a href="../modules.html">@drupflare/durabledb - v1.1.0</a>
 <ul class="tsd-small-nested-navigation" id="tsd-nav-container">
 <li>Loading...</li></ul></nav></div></div></div><footer>
 <p class="tsd-generator">Generated using <a href="https://typedoc.org/" target="_blank">TypeDoc</a></p></footer>

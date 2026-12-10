@@ -1,5 +1,5 @@
-<!DOCTYPE html><html class="default" lang="en" data-base="./"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>@drupflare/durabledb - v1.0.1</title><meta name="description" content="Documentation for @drupflare/durabledb"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="assets/style.css"/><link rel="stylesheet" href="assets/highlight.css"/><script defer src="assets/main.js"></script><script async src="assets/icons.js" id="tsd-icons-script"></script><script async src="assets/search.js" id="tsd-search-script"></script><script async src="assets/navigation.js" id="tsd-nav-script"></script><script async src="assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
-<div class="tsd-toolbar-contents container"><a href="index.html" class="title">@drupflare/durabledb - v1.0.1</a>
+<!DOCTYPE html><html class="default" lang="en" data-base="./"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>@drupflare/durabledb - v1.1.0</title><meta name="description" content="Documentation for @drupflare/durabledb"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="assets/style.css"/><link rel="stylesheet" href="assets/highlight.css"/><script defer src="assets/main.js"></script><script async src="assets/icons.js" id="tsd-icons-script"></script><script async src="assets/search.js" id="tsd-search-script"></script><script async src="assets/navigation.js" id="tsd-nav-script"></script><script async src="assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
+<div class="tsd-toolbar-contents container"><a href="index.html" class="title">@drupflare/durabledb - v1.1.0</a>
 <div id="tsd-toolbar-links"></div><button id="tsd-search-trigger" class="tsd-widget" aria-label="Search"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="assets/icons.svg#icon-search"></use></svg></button><dialog id="tsd-search" aria-label="Search"><input role="combobox" id="tsd-search-input" aria-controls="tsd-search-results" aria-autocomplete="list" aria-expanded="true" autocapitalize="off" autocomplete="off" placeholder="Search the docs" maxLength="100"/>
 <ul role="listbox" id="tsd-search-results"></ul>
 <div id="tsd-search-status" aria-live="polite" aria-atomic="true">
@@ -7,7 +7,7 @@
 <div class="container container-main">
 <div class="col-content">
 <div class="tsd-page-title">
-<h1>@drupflare/durabledb - v1.0.1</h1></div>
+<h1>@drupflare/durabledb - v1.1.0</h1></div>
 <div class="tsd-panel tsd-typography"><h1 id="🗄️-durabledb" class="tsd-anchor-link">🗄️ durabledb<a href="#🗄️-durabledb" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h1>
 <blockquote>
 <p>The real limits of Cloudflare Durable Object SQLite, encoded rather than documented</p>
@@ -250,12 +250,55 @@ Setup and operation are in <a href="documents/ADVANCED_USAGE.html">ADVANCED_USAG
 <td>optional R2 binding</td>
 <td>Receives a SQL dump of the native tables before a forward conversion. See <a href="documents/ADVANCED_USAGE.html#restore-a-snapshot">ADVANCED_USAGE.md</a>.</td>
 </tr>
+<tr>
+<td><code>DURABLEDB_STORE</code></td>
+<td>unset, <code>pages</code>, <code>capsules</code></td>
+<td>What a new store is created as. <code>capsules</code> is the Continuum format (format 3). An existing store keeps its own format. Any other value throws <code>StoreKindError</code> at construction.</td>
+</tr>
+<tr>
+<td><code>DURABLEDB_COALESCE</code></td>
+<td>unset, <code>1</code></td>
+<td>On a capsule store, packed pages ride the turn's implicit transaction with the native writes beside them, so native writes and transaction boundaries no longer flush.</td>
+</tr>
 </tbody>
 </table>
 <p>Set the flag in <code>wrangler.jsonc</code>, with the <code>nodejs_compat</code> flag that segment compression needs:</p>
 <pre><code class="jsonc"><span class="hl-1">{</span><br/><span class="hl-1">  </span><span class="hl-9">&quot;compatibility_flags&quot;</span><span class="hl-1">: [</span><span class="hl-2">&quot;nodejs_compat&quot;</span><span class="hl-1">],</span><br/><span class="hl-1">  </span><span class="hl-9">&quot;vars&quot;</span><span class="hl-1">: {</span><br/><span class="hl-1">    </span><span class="hl-9">&quot;DURABLEDB_FRAGMENT&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;1&quot;</span><br/><span class="hl-1">  }</span><br/><span class="hl-1">}</span>
 </code><button type="button">Copy</button></pre>
 
+<h3 id="continuum-format-3" class="tsd-anchor-link">Continuum (format 3)<a href="#continuum-format-3" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p><code>DURABLEDB_STORE=capsules</code> stores the packed engine's pages in capsule rows, holding
+the commit's pages as zero, full or copy/add delta entries in deflated frames, the packed table list and the
+store's own metadata. A commit bills one row while its encoded bytes fit one record, whatever it changed.
+Shrinking the database is a tombstone in the next capsule rather than a fold, and compaction moves live
+entries into the slack of a capsule a commit writes anyway, so it bills no row of its own.</p>
+<p>With <code>DURABLEDB_COALESCE=1</code> as well, a request that writes packed and native tables bills its native rows
+plus capsule rows. Packing the host tables can reduce the request to one row when its encoded changes
+fit in one capsule.</p>
+<p>Two host APIs come with it:</p>
+<table>
+<thead>
+<tr>
+<th>Call</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fragment.hold()</code></td>
+<td>returns a release; delays scheduled packed flushes until all holds are released</td>
+</tr>
+<tr>
+<td><code>fragment.space(domain, pageSize)</code></td>
+<td>an <code>AddressSpace</code> whose pages commit in the same capsule as the SQL beside them</td>
+</tr>
+</tbody>
+</table>
+<p>Held writes are not guaranteed durable until release. Native writes and <code>storage.sync()</code> flush them early.
+Use a hold on lanes where no response waits on the held writes, such as a batch of fills one alarm drains.
+<code>space().retire()</code> drops a whole domain as one tombstone.</p>
+<p>The figures, the environment each came from and what is still unmeasured on a deployed object are in
+<a href="documents/TECHNICAL_REPORT.html#continuum-format-3">TECHNICAL_REPORT.md</a>.</p>
 <h3 id="operating-packed-mode" class="tsd-anchor-link">Operating Packed Mode<a href="#operating-packed-mode" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <p><a href="documents/ADVANCED_USAGE.html">ADVANCED_USAGE.md</a> covers the rest: choosing packed tables, reverting, restoring a
 snapshot, shadow mode, the statistics fields, the differences from native, and a guard that works in
@@ -303,6 +346,14 @@ both modes.</p>
 <tr>
 <td><code>UnreadableIntegerError</code></td>
 <td>a read above 2^53, refused rather than answered wrongly</td>
+</tr>
+<tr>
+<td><code>StoreKindError</code></td>
+<td>a <code>DURABLEDB_STORE</code> value other than <code>pages</code> or <code>capsules</code></td>
+</tr>
+<tr>
+<td><code>StoreKind</code> / <code>AddressSpace</code></td>
+<td>the store kinds, and the binary address space <code>fragment.space()</code> returns</td>
 </tr>
 <tr>
 <td><code>ExecSqlResult</code></td>
@@ -397,13 +448,14 @@ a correct one until much later.</li>
 <li>
 <ul>
 <li><a href="#environment"><span>Environment</span></a></li>
+<li><a href="#continuum-format-3"><span>Continuum (format 3)</span></a></li>
 <li><a href="#operating-packed-mode"><span>Operating <wbr/>Packed <wbr/>Mode</span></a></li></ul></li>
 <li><a href="#🔧-api"><span>🔧 <wbr/>API</span></a></li>
 <li><a href="#🧪-testing"><span>🧪 <wbr/>Testing</span></a></li>
 <li><a href="#🔗-related-repositories"><span>🔗 <wbr/>Related <wbr/>Repositories</span></a></li>
 <li><a href="#📄-license"><span>📄 <wbr/>License</span></a></li></ul></div></details></div>
 <div class="site-menu">
-<nav class="tsd-navigation"><a href="modules.html">@drupflare/durabledb - v1.0.1</a>
+<nav class="tsd-navigation"><a href="modules.html">@drupflare/durabledb - v1.1.0</a>
 <ul class="tsd-small-nested-navigation" id="tsd-nav-container">
 <li>Loading...</li></ul></nav></div></div></div><footer>
 <p class="tsd-generator">Generated using <a href="https://typedoc.org/" target="_blank">TypeDoc</a></p></footer>

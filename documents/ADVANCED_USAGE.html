@@ -1,5 +1,5 @@
-<!DOCTYPE html><html class="default" lang="en" data-base="../"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>ADVANCED_USAGE | @drupflare/durabledb - v1.0.1</title><meta name="description" content="Documentation for @drupflare/durabledb"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="../assets/style.css"/><link rel="stylesheet" href="../assets/highlight.css"/><script defer src="../assets/main.js"></script><script async src="../assets/icons.js" id="tsd-icons-script"></script><script async src="../assets/search.js" id="tsd-search-script"></script><script async src="../assets/navigation.js" id="tsd-nav-script"></script><script async src="../assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
-<div class="tsd-toolbar-contents container"><a href="../index.html" class="title">@drupflare/durabledb - v1.0.1</a>
+<!DOCTYPE html><html class="default" lang="en" data-base="../"><head><meta charset="utf-8"/><meta http-equiv="x-ua-compatible" content="IE=edge"/><title>ADVANCED_USAGE | @drupflare/durabledb - v1.1.0</title><meta name="description" content="Documentation for @drupflare/durabledb"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="../assets/style.css"/><link rel="stylesheet" href="../assets/highlight.css"/><script defer src="../assets/main.js"></script><script async src="../assets/icons.js" id="tsd-icons-script"></script><script async src="../assets/search.js" id="tsd-search-script"></script><script async src="../assets/navigation.js" id="tsd-nav-script"></script><script async src="../assets/hierarchy.js" id="tsd-hierarchy-script"></script></head><body><script>document.documentElement.dataset.theme = localStorage.getItem("tsd-theme") || "os";document.body.style.display="none";setTimeout(() => window.app?app.showPage():document.body.style.removeProperty("display"),500)</script><header class="tsd-page-toolbar">
+<div class="tsd-toolbar-contents container"><a href="../index.html" class="title">@drupflare/durabledb - v1.1.0</a>
 <div id="tsd-toolbar-links"></div><button id="tsd-search-trigger" class="tsd-widget" aria-label="Search"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-search"></use></svg></button><dialog id="tsd-search" aria-label="Search"><input role="combobox" id="tsd-search-input" aria-controls="tsd-search-results" aria-autocomplete="list" aria-expanded="true" autocapitalize="off" autocomplete="off" placeholder="Search the docs" maxLength="100"/>
 <ul role="listbox" id="tsd-search-results"></ul>
 <div id="tsd-search-status" aria-live="polite" aria-atomic="true">
@@ -26,6 +26,21 @@ to convert. The report has the local timings and the deployed time that is still
 so turning the flag off later reverts the site instead of hiding its tables.</p>
 <p>Each construction runs one conversion pass. A forward pass runs first. A pending reverse pass waits for
 the next construction when a forward pass is also due.</p>
+<h2 id="choose-a-store-format" class="tsd-anchor-link">Choose a Store Format<a href="#choose-a-store-format" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Set <code>DURABLEDB_STORE=capsules</code> alongside <code>DURABLEDB_FRAGMENT=1</code> to create a format 3 capsule store.
+The default, <code>pages</code>, creates a format 2 page store. The setting does not change an existing store:
+to change formats, revert to native, then enable packed mode again with the new setting. An invalid
+store value throws <code>StoreKindError</code> at construction.</p>
+<p><code>DURABLEDB_COALESCE=1</code> defers capsule flushes across native writes and outer transaction boundaries.
+It applies only to capsule stores and is off by default. Its implicit transaction assumptions have
+been tested in local workerd, but not on a deployed object. See the report before enabling it.</p>
+<p><code>fragment.hold()</code> returns a release function that delays scheduled packed flushes until all holds are
+released. Release it in a <code>finally</code> block. A native write or <code>storage.sync()</code> flushes held writes first.
+Do not acknowledge work whose durability depends on a hold before release.</p>
+<p><code>fragment.space(domain, pageSize)</code> opens a binary address space on a capsule store. Domain 0 belongs
+to SQLite. <code>read(page)</code> returns a page, <code>write(page, bytes)</code> stages a whole page, <code>truncate(bytes)</code>
+changes its size, and <code>retire()</code> stages a tombstone for the domain. These changes share the store's
+flush with packed SQL. The page size cannot exceed the store's frame size.</p>
 <h2 id="choose-which-host-tables-pack" class="tsd-anchor-link">Choose Which Host Tables Pack<a href="#choose-which-host-tables-pack" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><code>DURABLEDB_NATIVE_PREFIX</code> (default <code>cfw_</code>) keeps every table with that prefix native. Every other table
 is packed. <code>DURABLEDB_PACK</code> overrides the prefix rule for host tables. It takes a comma list of exact
@@ -108,6 +123,18 @@ fields:</p>
 <tr>
 <td><code>compressed</code>, <code>bytesSaved</code></td>
 <td>Whether zlib is available, and bytes deflate removed</td>
+</tr>
+<tr>
+<td><code>store</code>, <code>held</code></td>
+<td>Open store format, and whether a hold is active</td>
+</tr>
+<tr>
+<td><code>capsuleRows</code>, <code>compactionRows</code></td>
+<td>Capsule writes and compaction-only capsule writes</td>
+</tr>
+<tr>
+<td><code>encodedBytes</code>, <code>carriedBytes</code>, <code>elided</code></td>
+<td>Page bytes encoded, live bytes carried, and page-1 counter-only commits elided</td>
 </tr>
 <tr>
 <td><code>shadow</code></td>
@@ -199,6 +226,7 @@ returns 0 and a write of one row returns 1.</p>
 <div class="tsd-accordion-details"><a href="#advanced-usage"><span>Advanced <wbr/>Usage</span></a>
 <ul>
 <li><a href="#turn-packed-mode-on"><span>Turn <wbr/>Packed <wbr/>Mode <wbr/>On</span></a></li>
+<li><a href="#choose-a-store-format"><span>Choose a <wbr/>Store <wbr/>Format</span></a></li>
 <li><a href="#choose-which-host-tables-pack"><span>Choose <wbr/>Which <wbr/>Host <wbr/>Tables <wbr/>Pack</span></a></li>
 <li><a href="#revert-to-native"><span>Revert to <wbr/>Native</span></a></li>
 <li><a href="#restore-a-snapshot"><span>Restore a <wbr/>Snapshot</span></a></li>
@@ -207,7 +235,7 @@ returns 0 and a write of one row returns 1.</p>
 <li><a href="#differences-from-native"><span>Differences <wbr/>From <wbr/>Native</span></a></li>
 <li><a href="#write-a-guard-that-survives-packed-mode"><span>Write a <wbr/>Guard <wbr/>That <wbr/>Survives <wbr/>Packed <wbr/>Mode</span></a></li></ul></div></details></div>
 <div class="site-menu">
-<nav class="tsd-navigation"><a href="../modules.html">@drupflare/durabledb - v1.0.1</a>
+<nav class="tsd-navigation"><a href="../modules.html">@drupflare/durabledb - v1.1.0</a>
 <ul class="tsd-small-nested-navigation" id="tsd-nav-container">
 <li>Loading...</li></ul></nav></div></div></div><footer>
 <p class="tsd-generator">Generated using <a href="https://typedoc.org/" target="_blank">TypeDoc</a></p></footer>
