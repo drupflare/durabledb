@@ -30,7 +30,7 @@ entering there corrupts PHP globals. Measured without the gate: 11 of 12
 concurrent two-phase requests corrupted.</p>
 </div></section><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L148">src/do-sqlite.ts:148</a></li></ul></aside>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L158">src/do-sqlite.ts:158</a></li></ul></aside>
 <section class="tsd-panel-group tsd-index-group">
 <section class="tsd-panel tsd-index-panel">
 <details class="tsd-index-content tsd-accordion" open><summary class="tsd-accordion-summary tsd-index-summary"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-chevronDown"></use></svg>
@@ -84,7 +84,7 @@ concurrent two-phase requests corrupted.</p>
 <li><span><span class="tsd-kind-parameter">env</span>: <a href="../interfaces/do-sqlite.SiteEnv.html" class="tsd-signature-type tsd-kind-interface">SiteEnv</a></span></li></ul></div>
 <h4 class="tsd-returns-title">Returns <a href="" class="tsd-signature-type tsd-kind-class">SiteDurableObject</a></h4><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L168">src/do-sqlite.ts:168</a></li></ul></aside></div></li></ul></section></section></details>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L178">src/do-sqlite.ts:178</a></li></ul></aside></div></li></ul></section></section></details>
 <details class="tsd-panel-group tsd-member-group tsd-accordion" open><summary class="tsd-accordion-summary" data-key="section-Properties"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-chevronDown"></use></svg>
 <h2 class="tsd-anchor-link" id="properties-1">Properties<a href="#properties-1" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2></summary>
 <section>
@@ -94,78 +94,78 @@ concurrent two-phase requests corrupted.</p>
 <div class="tsd-comment tsd-typography"><p>last rowid and change count read from SQLite; <code>undefined</code> until the first statement</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L162">src/do-sqlite.ts:162</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L172">src/do-sqlite.ts:172</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="ctx"><span>ctx</span><a href="#ctx" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">ctx</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">DurableObjectState</span></div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L149">src/do-sqlite.ts:149</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L159">src/do-sqlite.ts:159</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="env"><span>env</span><a href="#env" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">env</span><span class="tsd-signature-symbol">:</span> <a href="../interfaces/do-sqlite.SiteEnv.html" class="tsd-signature-type tsd-kind-interface">SiteEnv</a></div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L150">src/do-sqlite.ts:150</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L160">src/do-sqlite.ts:160</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="fragment"><code class="tsd-tag">Optional</code><span>fragment</span><a href="#fragment" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">fragment</span><span class="tsd-signature-symbol">?:</span> <a href="../interfaces/index.FragmentRuntime.html" class="tsd-signature-type tsd-kind-interface">FragmentRuntime</a></div>
 <div class="tsd-comment tsd-typography"><p>present when DURABLEDB_FRAGMENT is '1' (packed) or 'shadow' (native answers, mirror checks)</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L164">src/do-sqlite.ts:164</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L174">src/do-sqlite.ts:174</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="gate"><span>gate</span><a href="#gate" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">gate</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">Gate</span></div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L152">src/do-sqlite.ts:152</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L162">src/do-sqlite.ts:162</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="lastkeepwarm"><code class="tsd-tag">Optional</code><span>last<wbr/>Keep<wbr/>Warm</span><a href="#lastkeepwarm" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">lastKeepWarm</span><span class="tsd-signature-symbol">?:</span> <span class="tsd-signature-type">number</span></div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L160">src/do-sqlite.ts:160</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L170">src/do-sqlite.ts:170</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="pack"><span>pack</span><a href="#pack" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">pack</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">PackList</span></div>
 <div class="tsd-comment tsd-typography"><p>host tables the DURABLEDB_PACK list routes packed; parsed once, a bad list throws here</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L166">src/do-sqlite.ts:166</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L176">src/do-sqlite.ts:176</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="querycount"><span>query<wbr/>Count</span><a href="#querycount" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">queryCount</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">number</span></div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L153">src/do-sqlite.ts:153</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L163">src/do-sqlite.ts:163</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="rowsread"><code class="tsd-tag">Optional</code><span>rows<wbr/>Read</span><a href="#rowsread" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">rowsRead</span><span class="tsd-signature-symbol">?:</span> <span class="tsd-signature-type">number</span></div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L156">src/do-sqlite.ts:156</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L166">src/do-sqlite.ts:166</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="rowswritten"><code class="tsd-tag">Optional</code><span>rows<wbr/>Written</span><a href="#rowswritten" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">rowsWritten</span><span class="tsd-signature-symbol">?:</span> <span class="tsd-signature-type">number</span></div>
 <div class="tsd-comment tsd-typography"><p>accumulated across the object's life; <code>undefined</code> until the first statement</p>
 </div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L155">src/do-sqlite.ts:155</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L165">src/do-sqlite.ts:165</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="sql"><span>sql</span><a href="#sql" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">sql</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">SqlStorage</span></div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L151">src/do-sqlite.ts:151</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L161">src/do-sqlite.ts:161</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="txncount"><code class="tsd-tag">Optional</code><span>txn<wbr/>Count</span><a href="#txncount" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">txnCount</span><span class="tsd-signature-symbol">?:</span> <span class="tsd-signature-type">number</span></div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L157">src/do-sqlite.ts:157</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L167">src/do-sqlite.ts:167</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="txnspeculative"><code class="tsd-tag">Optional</code><span>txn<wbr/>Speculative</span><a href="#txnspeculative" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">txnSpeculative</span><span class="tsd-signature-symbol">?:</span> <span class="tsd-signature-type">number</span></div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L159">src/do-sqlite.ts:159</a></li></ul></aside></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L169">src/do-sqlite.ts:169</a></li></ul></aside></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="txnstatements"><code class="tsd-tag">Optional</code><span>txn<wbr/>Statements</span><a href="#txnstatements" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <div class="tsd-signature"><span class="tsd-kind-property">txnStatements</span><span class="tsd-signature-symbol">?:</span> <span class="tsd-signature-type">number</span></div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L158">src/do-sqlite.ts:158</a></li></ul></aside></section></section></details>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L168">src/do-sqlite.ts:168</a></li></ul></aside></section></section></details>
 <details class="tsd-panel-group tsd-member-group tsd-accordion" open><summary class="tsd-accordion-summary" data-key="section-Methods"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><use href="../assets/icons.svg#icon-chevronDown"></use></svg>
 <h2 class="tsd-anchor-link" id="methods-1">Methods<a href="#methods-1" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2></summary>
 <section>
@@ -182,7 +182,7 @@ tick for no user.</p>
 </div>
 <h4 class="tsd-returns-title">Returns <span class="tsd-signature-type">Promise</span><span class="tsd-signature-symbol">&lt;</span><span class="tsd-signature-type">void</span><span class="tsd-signature-symbol">&gt;</span></h4><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L413">src/do-sqlite.ts:413</a></li></ul></aside></div></li></ul></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L425">src/do-sqlite.ts:425</a></li></ul></aside></div></li></ul></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="execsql"><span>exec<wbr/>Sql</span><a href="#execsql" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul class="tsd-signatures">
@@ -204,7 +204,7 @@ takes only positional bindings.</p>
 <li><span><code class="tsd-tag">Optional</code><span class="tsd-kind-parameter">params</span>: <a href="../types/do-sqlite.SqlBindings.html" class="tsd-signature-type tsd-kind-type-alias">SqlBindings</a></span></li></ul></div>
 <h4 class="tsd-returns-title">Returns <a href="../interfaces/do-sqlite.ExecSqlResult.html" class="tsd-signature-type tsd-kind-interface">ExecSqlResult</a></h4><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L249">src/do-sqlite.ts:249</a></li></ul></aside></div></li></ul></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L261">src/do-sqlite.ts:261</a></li></ul></aside></div></li></ul></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="exectxn"><span>exec<wbr/>Txn</span><a href="#exectxn" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul class="tsd-signatures">
@@ -229,7 +229,7 @@ and its message is not an error.</p>
 <li><span><span class="tsd-kind-parameter">req</span>: <a href="../interfaces/do-sqlite.TxnRequest.html" class="tsd-signature-type tsd-kind-interface">TxnRequest</a></span></li></ul></div>
 <h4 class="tsd-returns-title">Returns <a href="../types/do-sqlite.ExecTxnResult.html" class="tsd-signature-type tsd-kind-type-alias">ExecTxnResult</a></h4><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L306">src/do-sqlite.ts:306</a></li></ul></aside></div></li></ul></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L318">src/do-sqlite.ts:318</a></li></ul></aside></div></li></ul></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="fetch"><span>fetch</span><a href="#fetch" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul class="tsd-signatures">
@@ -242,7 +242,7 @@ and its message is not an error.</p>
 <li><span><span class="tsd-kind-parameter">request</span>: <span class="tsd-signature-type">Request</span></span></li></ul></div>
 <h4 class="tsd-returns-title">Returns <span class="tsd-signature-type">Promise</span><span class="tsd-signature-symbol">&lt;</span><span class="tsd-signature-type">Response</span><span class="tsd-signature-symbol">&gt;</span></h4><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L433">src/do-sqlite.ts:433</a></li></ul></aside></div></li></ul></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L445">src/do-sqlite.ts:445</a></li></ul></aside></div></li></ul></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="handle"><span>handle</span><a href="#handle" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul class="tsd-signatures">
@@ -264,7 +264,7 @@ lives here.</p>
 <li><span><span class="tsd-kind-parameter">url</span>: <span class="tsd-signature-type">URL</span></span></li></ul></div>
 <h4 class="tsd-returns-title">Returns <span class="tsd-signature-type">Promise</span><span class="tsd-signature-symbol">&lt;</span><span class="tsd-signature-type">Response</span><span class="tsd-signature-symbol">&gt;</span></h4><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L449">src/do-sqlite.ts:449</a></li></ul></aside></div></li></ul></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L461">src/do-sqlite.ts:461</a></li></ul></aside></div></li></ul></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="installbridge"><span>install<wbr/>Bridge</span><a href="#installbridge" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul class="tsd-signatures">
@@ -288,7 +288,7 @@ mask of its own.</p>
 <li><span><span class="tsd-kind-parameter">module</span>: <span class="tsd-signature-type">Record</span><span class="tsd-signature-symbol">&lt;</span><span class="tsd-signature-type">string</span><span class="tsd-signature-symbol">,</span> <span class="tsd-signature-type">unknown</span><span class="tsd-signature-symbol">&gt;</span></span></li></ul></div>
 <h4 class="tsd-returns-title">Returns <span class="tsd-signature-type">Record</span><span class="tsd-signature-symbol">&lt;</span><span class="tsd-signature-type">string</span><span class="tsd-signature-symbol">,</span> <span class="tsd-signature-type">unknown</span><span class="tsd-signature-symbol">&gt;</span></h4><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L358">src/do-sqlite.ts:358</a></li></ul></aside></div></li></ul></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L370">src/do-sqlite.ts:370</a></li></ul></aside></div></li></ul></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="nowms"><span>now<wbr/>Ms</span><a href="#nowms" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul class="tsd-signatures">
@@ -301,7 +301,7 @@ and encoded by the codec on the way out rather than passed raw.</p>
 </div>
 <h4 class="tsd-returns-title">Returns <span class="tsd-signature-type">number</span></h4><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L429">src/do-sqlite.ts:429</a></li></ul></aside></div></li></ul></section>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L441">src/do-sqlite.ts:441</a></li></ul></aside></div></li></ul></section>
 <section class="tsd-panel tsd-member">
 <h3 class="tsd-anchor-link" id="schedulekeepwarm"><span>schedule<wbr/>Keep<wbr/>Warm</span><a href="#schedulekeepwarm" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul class="tsd-signatures">
@@ -323,7 +323,7 @@ alarms are best-effort. It reduces cold starts, it does not remove them.</p>
 <li><span><span class="tsd-kind-parameter">intervalMs</span>: <span class="tsd-signature-type">number</span><span class="tsd-signature-symbol"> = 240000</span></span></li></ul></div>
 <h4 class="tsd-returns-title">Returns <span class="tsd-signature-type">Promise</span><span class="tsd-signature-symbol">&lt;</span><br/>    <span class="tsd-signature-symbol">|</span> <span class="tsd-signature-symbol">{</span> <span class="tsd-kind-property">existingAlarm</span><span class="tsd-signature-symbol">?:</span> <span class="tsd-signature-type">undefined</span><span class="tsd-signature-symbol">;</span> <span class="tsd-kind-property">intervalMs</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">number</span><span class="tsd-signature-symbol">;</span> <span class="tsd-kind-property">scheduled</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">boolean</span> <span class="tsd-signature-symbol">}</span><br/>    <span class="tsd-signature-symbol">|</span> <span class="tsd-signature-symbol">{</span> <span class="tsd-kind-property">existingAlarm</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">number</span><span class="tsd-signature-symbol">;</span> <span class="tsd-kind-property">intervalMs</span><span class="tsd-signature-symbol">?:</span> <span class="tsd-signature-type">undefined</span><span class="tsd-signature-symbol">;</span> <span class="tsd-kind-property">scheduled</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">boolean</span> <span class="tsd-signature-symbol">}</span><span class="tsd-signature-symbol">,</span><br/><span class="tsd-signature-symbol">&gt;</span></h4><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/f13a0edde63d540ba7fb70e170b9ec8e59e32bef/src/do-sqlite.ts#L397">src/do-sqlite.ts:397</a></li></ul></aside></div></li></ul></section></section></details></div>
+<li>Defined in <a href="https://github.com/drupflare/durabledb/blob/b1f8d7ed7df5be8357c53dda6170af31071e93a3/src/do-sqlite.ts#L409">src/do-sqlite.ts:409</a></li></ul></aside></div></li></ul></section></section></details></div>
 <div class="col-sidebar">
 <div class="page-menu">
 <div class="tsd-navigation settings">

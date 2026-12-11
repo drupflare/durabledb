@@ -260,13 +260,18 @@ Setup and operation are in <a href="documents/ADVANCED_USAGE.html">ADVANCED_USAG
 <td>unset, <code>1</code></td>
 <td>On a capsule store, packed pages ride the turn's implicit transaction with the native writes beside them, so native writes and transaction boundaries no longer flush.</td>
 </tr>
+<tr>
+<td><code>DURABLEDB_CODEC</code></td>
+<td>unset, <code>deflate:1</code>..<code>9</code>, <code>zstd:1</code>..<code>19</code>, <code>raw</code></td>
+<td>Frame codec of a capsule store; default deflate level 1. Zstandard falls back to deflate per frame. <code>raw</code> stores frames uncompressed. Any other value throws <code>StoreCodecError</code> at construction.</td>
+</tr>
 </tbody>
 </table>
 <p>Set the flag in <code>wrangler.jsonc</code>, with the <code>nodejs_compat</code> flag that segment compression needs:</p>
 <pre><code class="jsonc"><span class="hl-1">{</span><br/><span class="hl-1">  </span><span class="hl-9">&quot;compatibility_flags&quot;</span><span class="hl-1">: [</span><span class="hl-2">&quot;nodejs_compat&quot;</span><span class="hl-1">],</span><br/><span class="hl-1">  </span><span class="hl-9">&quot;vars&quot;</span><span class="hl-1">: {</span><br/><span class="hl-1">    </span><span class="hl-9">&quot;DURABLEDB_FRAGMENT&quot;</span><span class="hl-1">: </span><span class="hl-2">&quot;1&quot;</span><br/><span class="hl-1">  }</span><br/><span class="hl-1">}</span>
 </code><button type="button">Copy</button></pre>
 
-<h3 id="continuum-format-3" class="tsd-anchor-link">Continuum (format 3)<a href="#continuum-format-3" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<h3 id="continuum" class="tsd-anchor-link">Continuum<a href="#continuum" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <p><code>DURABLEDB_STORE=capsules</code> stores the packed engine's pages in capsule rows, holding
 the commit's pages as zero, full or copy/add delta entries in deflated frames, the packed table list and the
 store's own metadata. A commit bills one row while its encoded bytes fit one record, whatever it changed.
@@ -289,11 +294,17 @@ fit in one capsule.</p>
 <td>returns a release; delays scheduled packed flushes until all holds are released</td>
 </tr>
 <tr>
-<td><code>fragment.space(domain, pageSize)</code></td>
-<td>an <code>AddressSpace</code> whose pages commit in the same capsule as the SQL beside them</td>
+<td><code>fragment.space(domain, pageSize, opts?)</code></td>
+<td>an <code>AddressSpace</code> whose pages commit in the same capsule as the SQL beside them; <code>{ delta: false }</code> stores rewritten pages whole; <code>{ shadow: true }</code> also writes each page's partner slot on its first write</td>
 </tr>
 </tbody>
 </table>
+<p>Keel, the worker's paged interpreter, keeps each new streaming checkpoint in a <code>space()</code> whenever the
+object has a capsule store (<code>KEEL_SPACE=0</code> turns it off, and an open chain keeps the mode it began
+with). On a deployed site enabling five core modules (108 slices), that wrote 1,957 rows against
+22,708 for Keel's own epoch tables, and a warm slice took a median 2.4 s of CPU against 1.5 s. Rows
+fall about 11x, and the extra CPU costs about a tenth of the rows it saves. The read path is the
+cost: each page fault reads a whole 128 KiB column. See <a href="documents/TECHNICAL_REPORT.html#deployed-keel-slices">TECHNICAL_REPORT.md</a>.</p>
 <p>Held writes are not guaranteed durable until release. Native writes and <code>storage.sync()</code> flush them early.
 Use a hold on lanes where no response waits on the held writes, such as a batch of fills one alarm drains.
 <code>space().retire()</code> drops a whole domain as one tombstone.</p>
@@ -352,6 +363,10 @@ both modes.</p>
 <td>a <code>DURABLEDB_STORE</code> value other than <code>pages</code> or <code>capsules</code></td>
 </tr>
 <tr>
+<td><code>StoreCodecError</code></td>
+<td>a <code>DURABLEDB_CODEC</code> value outside <code>deflate:1</code>..<code>9</code>, <code>zstd:1</code>..<code>19</code> and <code>raw</code></td>
+</tr>
+<tr>
 <td><code>StoreKind</code> / <code>AddressSpace</code></td>
 <td>the store kinds, and the binary address space <code>fragment.space()</code> returns</td>
 </tr>
@@ -399,11 +414,11 @@ a correct one until much later.</li>
 <tbody>
 <tr>
 <td><a href="https://github.com/drupflare/worker"><code>drupflare/worker</code></a></td>
-<td>the consumer: Drupal 11 on Cloudflare Workers</td>
+<td>the consumer</td>
 </tr>
 <tr>
 <td><a href="https://github.com/drupflare/rom"><code>drupflare/rom</code></a></td>
-<td><code>composer require drupflare/rom:0.*</code>, the Drupal 11 driver that sits on top</td>
+<td><code>composer require drupflare/rom:0.*</code>, the database driver that sits on top</td>
 </tr>
 <tr>
 <td><a href="https://github.com/drupflare/cartridge"><code>drupflare/cartridge</code></a></td>
@@ -448,7 +463,7 @@ a correct one until much later.</li>
 <li>
 <ul>
 <li><a href="#environment"><span>Environment</span></a></li>
-<li><a href="#continuum-format-3"><span>Continuum (format 3)</span></a></li>
+<li><a href="#continuum"><span>Continuum</span></a></li>
 <li><a href="#operating-packed-mode"><span>Operating <wbr/>Packed <wbr/>Mode</span></a></li></ul></li>
 <li><a href="#🔧-api"><span>🔧 <wbr/>API</span></a></li>
 <li><a href="#🧪-testing"><span>🧪 <wbr/>Testing</span></a></li>

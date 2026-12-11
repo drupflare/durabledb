@@ -19,6 +19,7 @@
 <li><a href="#what-was-measured">What Was Measured</a></li>
 <li><a href="#what-was-tried-and-refuted">What Was Tried and Refuted</a></li>
 <li><a href="#continuum-format-3">Continuum (Format 3)</a></li>
+<li><a href="#deployed-keel-slices">Deployed Keel Slices</a></li>
 <li><a href="#platform-limits">Platform Limits</a></li>
 <li><a href="#instrument-rules">Instrument Rules</a></li>
 <li><a href="#limits">Limits</a></li>
@@ -32,6 +33,7 @@
 <li><strong>Packing costs little per statement.</strong> Deployed, a read through the custom engine took 2.89 us against 9.03 us for native <code>sql.exec</code> in the same run. Updates took 5.33 us against 7.65 us. Local Node overhead of the facade on a point read is within 0.3 us of raw SQLite after the route cache. An upsert costs about 1.8 to 2.0 us more.</li>
 <li><strong>Commit latency follows bytes, not rows.</strong> Deployed commit latency held near 19 to 21 ms from 4 to 1,200 rows and up to a 256 KiB BLOB. It rose to 31 ms at 1 MiB and 58 ms at 2 MiB.</li>
 <li><strong>Keel's tables stay native.</strong> Keel's epoch rows were about one third of a 72,674-row meter reading, not the bulk of it. Its rows are already full-size, so packing them as they are saves little. Keel is covered by the native default, and the rule that keeps <code>cfw_</code> tables native stays in place.</li>
+<li><strong>Keel's checkpoint pages on <code>space()</code> write about 11x fewer rows and cost about 1 s more CPU a slice, deployed.</strong> One deployed chain per arm enabled five core modules in 108 slices: 1,957 rows against 22,708 for the epoch store, with a warm-slice CPU median of 2,448 ms against 1,453 ms. A second pass found the extra CPU is not frame compression and tracks the fault count. Net cost is lower in dollars, and slices stay a few seconds long. See <a href="#deployed-keel-slices">Deployed Keel Slices</a>.</li>
 <li><strong>Packed mode is opt-in and not reviewed since its last fixes.</strong> Two independent reviews (Q1, Q2) found critical defects before the fixes in lanes X1 to X12c. Those fixes have tests. No review has run on the final tree. The open items are in <a href="#limits">Limits</a>.</li>
 </ol>
 <h2 id="billing-model" class="tsd-anchor-link">Billing Model<a href="#billing-model" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
@@ -353,7 +355,7 @@
 <li><strong>Forward conversion holding the whole database.</strong> Q2 measured +342 MiB RSS at 16.4 MiB, and an OOM under a 128 MiB heap cap. That was before X7. D2, after X7, found the isolate live set flat (see Memory and Conversion Time).</li>
 </ul>
 <h2 id="continuum-format-3" class="tsd-anchor-link">Continuum (Format 3)<a href="#continuum-format-3" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
-<p><code>DURABLEDB_STORE=capsules</code> replaces base fragments and the segment ring with capsules: one <code>__ddb_capsule(slot, seq, dir, data)</code> row per commit. Every figure below names its environment. None was read on a deployed object. The lab harness and its raw results are outside this repository; the lane names (E0 to E12) are the brief's.</p>
+<p><code>DURABLEDB_STORE=capsules</code> replaces base fragments and the segment ring with capsules: one <code>__ddb_capsule(slot, seq, dir, c0 ... c15)</code> row per commit, with the frame stream split across sixteen 128 KiB BLOB columns so a frame read returns one or two columns instead of the whole record. Every figure below names its environment. Only the <a href="#deployed-keel-slices">deployed slice runs</a> were read on a deployed object. The lab harness and its raw results are outside this repository; the lane names (E0 to E12) are the brief's.</p>
 <h3 id="platform-facts-it-rests-on-local-workerd-2026-12-08" class="tsd-anchor-link">Platform Facts It Rests On (local workerd 2026-12-08)<a href="#platform-facts-it-rests-on-local-workerd-2026-12-08" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <table>
 <thead>
@@ -386,6 +388,10 @@
 <tr>
 <td>E11: read and inflate one 64 KiB frame from a capsule row, against a raw 64 KiB BLOB</td>
 <td>84 us against 31 us</td>
+</tr>
+<tr>
+<td>A frame read by <code>substr()</code> of one 2 MiB BLOB, against reading a 128 KiB column (deployed; local workerd; Node)</td>
+<td>1,105 us against 176 us; 468 against 95 us; 75 to 83 against 11 us</td>
 </tr>
 <tr>
 <td><code>nodejs_compat</code> zlib</td>
@@ -513,6 +519,127 @@
 </table>
 <p>The router rebuild rewrites its pages wholesale, so a delta buys nothing there. That is why a delta is kept only below a quarter page.</p>
 <p>The same router slice as a logical changeset deflated to about half the page-level bytes. That matters only to a commit over one record (E10).</p>
+<h3 id="anchors-under-shadow-slots-w1-node-real-keel-pages" class="tsd-anchor-link">Anchors Under Shadow Slots (W1, Node, real Keel pages)<a href="#anchors-under-shadow-slots-w1-node-real-keel-pages" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Pages from the T1 dumps of three successive Keel cuts, deflate level 1. Cut 3, 277 pages present in all three cuts and rewritten:</p>
+<table>
+<thead>
+<tr>
+<th>Anchor</th>
+<th style="text-align:right">Bytes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>none</td>
+<td style="text-align:right">6,282,175</td>
+</tr>
+<tr>
+<td>the previous cut (n-1)</td>
+<td style="text-align:right">558,112</td>
+</tr>
+<tr>
+<td>the cut before that (n-2)</td>
+<td style="text-align:right">1,129,096</td>
+</tr>
+</tbody>
+</table>
+<p>Cut 2, 324 rewritten pages: 7,352,477 bytes with no anchor and 818,934 with one.</p>
+<p>A shadow slot that has never been written has no anchor, so the first rewrite of every page is stored whole. <code>shadow: true</code> closes that gap: the first full write of a page also records its partner slot as a second directory entry on the same frame bytes, and the partner's first rewrite deltas against it. It costs no frame bytes and no rows, and compaction keeps the pair's frame shared. A page rewritten in consecutive cuts keeps the anchor of its own slot, which is the n-2 figure above, because an entry can only name frames of its own capsule. Re-pointing the free slot at each cut would need a reference across capsules and is not built.</p>
+<p>zstd at level 1 on the same dumps, in workerd: <code>zlib.zstdCompressSync</code> threw on 13 of 659 pages in cut 1 and on 2 pages in cuts 2 and 3, the same pages on every rep. The store falls back to deflate for those frames, and every page read back byte-identical after a flush and after a reopen. Stored size was 27.6 MB against 29.2 MB for deflate level 1, about 5% smaller.</p>
+<h3 id="where-a-commit-spends-cpu-w1-node-loaded-host" class="tsd-anchor-link">Where a Commit Spends CPU (W1, Node, loaded host)<a href="#where-a-commit-spends-cpu-w1-node-loaded-host" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>The 350 pages of cut 2, 21.9 MiB, on Node 26 with the host's one-minute load near 8.8. Figures are <code>process.cpuUsage()</code> medians of three reps.</p>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th style="text-align:right">ms per MiB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>encodeDelta</code></td>
+<td style="text-align:right">1.4</td>
+</tr>
+<tr>
+<td>deflate level 1</td>
+<td style="text-align:right">5.2</td>
+</tr>
+<tr>
+<td>deflate level 6</td>
+<td style="text-align:right">13.6</td>
+</tr>
+<tr>
+<td>zstd level 1</td>
+<td style="text-align:right">2.0</td>
+</tr>
+<tr>
+<td>inflate (per MiB out)</td>
+<td style="text-align:right">1.6</td>
+</tr>
+<tr>
+<td><code>decodeDelta</code> (per MiB out)</td>
+<td style="text-align:right">0.3</td>
+</tr>
+</tbody>
+</table>
+<p>One whole commit of the 350 pages through <code>space()</code> and <code>flush()</code> took 134.7 ms of CPU into slot 1, which has no anchor and stores every page whole, with deflate level 1 alone costing 114.4 ms of it. The same pages into slot 0 with the cut 1 anchors took 120.0 ms and stored 1,221,827 bytes against 7,771,172. So the shadow option cuts stored bytes by 84% and CPU by 11%: the platform write, not the CPU, is where it pays. <code>encodeDelta</code> is about a fifth of the encode and deflate time. An allocation-free rewrite of it gained 14% on cell-shifted pages and nothing on in-place edits, so it was not kept.</p>
+<h3 id="keel-slices-on-paired-chains-local-workerd-on-a-loaded-linux-host" class="tsd-anchor-link">Keel Slices on <code>space()</code> (paired chains, local workerd on a loaded Linux host)<a href="#keel-slices-on-paired-chains-local-workerd-on-a-loaded-linux-host" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Eight five-cut chains of the loop workload through the worker in a pinned workerd under vitest, host load 4.5 to 4.7: Keel's native epoch tables (E, n = 3), the same pages through <code>space()</code> (S, n = 3), and two more E chains as a control. Replies were identical in every chain.</p>
+<table>
+<thead>
+<tr>
+<th>Slice</th>
+<th style="text-align:right">Rows E</th>
+<th style="text-align:right">Rows S</th>
+<th style="text-align:right">Bytes stored E</th>
+<th style="text-align:right">Bytes stored S</th>
+<th style="text-align:right">Faults</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td style="text-align:right">46</td>
+<td style="text-align:right">8</td>
+<td style="text-align:right">7,798,784</td>
+<td style="text-align:right">2,493,445</td>
+<td style="text-align:right">1</td>
+</tr>
+<tr>
+<td>2</td>
+<td style="text-align:right">17</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">1,114,112</td>
+<td style="text-align:right">290,862</td>
+<td style="text-align:right">28</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align:right">15</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">983,040</td>
+<td style="text-align:right">3,521</td>
+<td style="text-align:right">28</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align:right">15</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">917,504</td>
+<td style="text-align:right">1,347</td>
+<td style="text-align:right">28</td>
+</tr>
+<tr>
+<td>5</td>
+<td style="text-align:right">15</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">983,040</td>
+<td style="text-align:right">3,988</td>
+<td style="text-align:right">28</td>
+</tr>
+</tbody>
+</table>
+<p>With <code>shadow: true</code> slice 2 stored 3,638 bytes (one chain) and the chain total fell from 2.79 MB to 2.51 MB. After the first slice, wall time was 150 to 190 ms in both arms, almost all of it boot and PHP, and the commit read 1 to 31 ms in arm S and 5 to 63 ms in arm E on the trace clock. The two arms are not separable by time: the E-against-E control pair differed by 48 ms of wall and 140 ms of CPU, more than the gap between the arms. The trace clock moves only across an await and the loop's PHP runs synchronously, so these are local, not deployed, figures. The deployed <code>cpuTime</code> of a slice is in <a href="#deployed-keel-slices">Deployed Keel Slices</a>, and it does not agree with these.</p>
 <h3 id="keel-shaped-paging-e6-node-synthetic-heap" class="tsd-anchor-link">Keel-Shaped Paging (E6, Node, synthetic heap)<a href="#keel-shaped-paging-e6-node-synthetic-heap" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <p>A synthetic Zend-shaped heap of 64 KiB pages ran 4 cuts at 512 frames: 107 MiB of heap, 15,564 dirty evictions and 32,239 faults. It deflates 2.6x per page, below the 3.2x to 4.5x Folio read on real PHP heaps, so it is conservative.</p>
 <table>
@@ -626,6 +753,9 @@
 <h3 id="correctness-evidence-node" class="tsd-anchor-link">Correctness Evidence (Node)<a href="#correctness-evidence-node" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <ul>
 <li>A fresh store opened over the same rows after every event read the same database as the live engine. That covered the Drupal mix and six random schemas at 256 KiB capsules forcing hundreds of carries.</li>
+<li>A page zeroed and flushed once read its old bytes after a reopen, because the zero entry held no frame and its capsule could be reused. A zero entry now carries a zero-length location, so its capsule stays live. A shadow space also records an explicit zero entry when a never-written page is first written as zeros, so the partner slot can never be filled over a slot committed as zeros. Both have tests that fail on the old code.</li>
+<li>A real-store fuzz of 60 slices through the worker's <code>SpacePageStore</code>, with commit, throw, kill and lost-root endings, passed with shadow slots, without them, and with zero pages written through. Swapping the slot choice made it fail at slice 4.</li>
+<li>Compaction carries an alias pair's frame once, and <code>#recount</code> counts its bytes once. Before the fix, a capsule whose pages were mostly rewritten read as twice as live as it was and was carried late.</li>
 <li><code>tests/continuum.spec.ts</code> passes, run through a vitest stand-in in the sandbox.</li>
 <li>With the Continuum wiring in place, the existing <code>fragment.spec.ts</code>, <code>do-sqlite.spec.ts</code> and <code>codec.spec.ts</code> pass in default mode through the same stand-in.</li>
 </ul>
@@ -636,12 +766,87 @@ pool. Deployed durability and latency remain unmeasured for format 3.</p>
 <li><strong>E9 deployed.</strong> Coalescing needs the implicit-transaction boundary read on a deployed object before <code>DURABLEDB_COALESCE</code> is on anywhere that matters.</li>
 <li><strong>E0b against the shipped schema.</strong> Rows per write must be read on the worker's <code>WITHOUT ROWID</code> bins.</li>
 <li><strong>Capsule commit latency deployed.</strong> A capsule near the 2 MiB record carries the 58 ms commit the 2 MiB BLOB read.</li>
-<li><strong>CPU.</strong> <code>#freeSlot</code> and <code>#recount</code> walk the index on every capsule write. Keel's eviction path decodes an anchor frame per page.</li>
-<li><strong>A no-delta or raw-frame mode for binary domains</strong> where rows are not binding.</li>
+<li><strong>CPU.</strong> <code>#freeSlot</code> and <code>#recount</code> walk the index on every capsule write, and compaction, <code>open()</code> and a rollback walk it too. Measured on Bun with in-memory SQL on a busy laptop (load about 6), 4 KiB pages, a 400-page rewrite, medians of five: a commit took 1.0, 3.5 and 12.8 ms at 2,000, 20,000 and 100,000 stored pages, a rollback 1.8, 6.6 and 17.8 ms, and <code>open()</code> 2.1, 3.9 and 16.2 ms. An empty flush took 0.0 ms at every size. The walks are left as they are. <code>#recount</code> counts the frame bytes two alias partners share once, so the sparse-capsule test no longer reads an aliased capsule as twice as live as it is. The set it keeps adds about 1.1 ms per recount over 200,000 synthetic entries on Bun, all of them distinct, which is the worst case. Keel's eviction path decodes an anchor frame per page.</li>
+<li><strong>A codec per domain.</strong> <code>{ delta: false }</code> is per space, but <code>DURABLEDB_CODEC</code> applies to the whole store, so a domain that compresses badly still pays for a deflate attempt on every frame.</li>
 <li><strong>Conversion between formats.</strong> A format 2 store stays format 2. Reverse, then forward with <code>DURABLEDB_STORE=capsules</code>, is the only path.</li>
 <li><strong>Shadow mode</strong> compares a page store only.</li>
-<li><strong>Worker wiring.</strong> Keel's <code>EpochPageStore</code> on <code>space()</code>, the journal on a packed table, and fills under <code>hold()</code> are not built.</li>
+<li><strong>The read path of <code>space()</code> on a deployed object.</strong> A deployed slice faults 674 to 930 pages and reads 100 to 145 MB of columns, and its CPU tracks that count. Total CPU per fault is about 3 ms deployed against 0.1 ms locally, an upper bound since it includes the PHP run, and what makes up the gap is not identified. A column cache, or smaller columns (a format change), is the lead. See <a href="#deployed-keel-slices">Deployed Keel Slices</a>.</li>
+<li><strong>A reference across capsules.</strong> It would let the free slot anchor on the committed slot's content after every cut, so a page rewritten in consecutive cuts deltas against the previous cut and not the one before it (a 2x gap on cut 3). It needs a format change and new liveness rules for the frames it names.</li>
 </ol>
+<h2 id="deployed-keel-slices" class="tsd-anchor-link">Deployed Keel Slices<a href="#deployed-keel-slices" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
+<p>Two passes on throwaway workers, each a fresh site on a paid account. The chain enables five core modules (<code>language</code>, <code>contact</code>, <code>comment</code>, <code>datetime_range</code>, <code>responsive_image</code>) at a fixed nominal poll budget, so every arm runs the same slices. Common settings: <code>KEEL_CUT=stream</code>, <code>DURABLEDB_FRAGMENT=1</code>, <code>DURABLEDB_STORE=capsules</code>, <code>DURABLEDB_COALESCE</code> unset. CPU is <code>cpuTime</code> from Workers Observability. <code>wrangler tail</code> has no flag for Durable Object events, so there is no tail figure. The total spend on both passes was under $0.05.</p>
+<h3 id="pass-one-three-arms" class="tsd-anchor-link">Pass One: Three Arms<a href="#pass-one-three-arms" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>One chain per arm, 108 cut slices each (21, 21, 28, 16 and 22 per module), the same final module list in every arm. The arms were not concurrent: <code>space()</code> ran 02:41 to 02:50Z, the epoch store 02:52 to 02:58Z, and the shadow arm overlapped both.</p>
+<table>
+<thead>
+<tr>
+<th>Arm</th>
+<th style="text-align:right">Rows written over the chain</th>
+<th style="text-align:right">Warm CPU median, ms (p10 to p90)</th>
+<th style="text-align:right"><code>commitSyncMs</code> median</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Epoch store (<code>cfw_pg_epoch</code>)</td>
+<td style="text-align:right">22,708</td>
+<td style="text-align:right">1,453 (942 to 2,616)</td>
+<td style="text-align:right">425</td>
+</tr>
+<tr>
+<td><code>space()</code> (<code>KEEL_SPACE=1</code>)</td>
+<td style="text-align:right">1,957</td>
+<td style="text-align:right">2,448 (1,608 to 5,338)</td>
+<td style="text-align:right">2,318</td>
+</tr>
+<tr>
+<td><code>space()</code> with <code>shadow</code> (<code>KEEL_SPACE_SHADOW=1</code>)</td>
+<td style="text-align:right">1,444</td>
+<td style="text-align:right">3,849 (2,721 to 8,172)</td>
+<td style="text-align:right">3,621</td>
+</tr>
+</tbody>
+</table>
+<p>Warm means slice 2 and up. Each arm has 103 warm slices with a single matching invocation, and 9 to 15 slices per arm had none and are left out. <code>commitSyncMs</code> is the <code>last-commit</code> trace field, which moves only across I/O, so it is a rank, not a CPU figure. The <code>space()</code> p10 sits above the epoch median, so the gap is not one slow tail. With one chain per arm and no concurrency, chain-to-chain spread is unknown.</p>
+<p>Rows fall 11.6x and 15.7x. At $1.00 per million rows and $0.02 per million CPU ms, the extra CPU is about $0.002 a chain and the rows saved are about $0.02.</p>
+<h3 id="pass-two-delta-and-codec" class="tsd-anchor-link">Pass Two: Delta and Codec<a href="#pass-two-delta-and-codec" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<p>Two <code>space()</code> cells in one window, 42 slices each (<code>language</code> then <code>contact</code>), with the whole <code>fragment</code> object saved after every slice. One cell ran with <code>KEEL_SPACE_DELTA=0</code>, the other with <code>DURABLEDB_CODEC=raw</code>, which stores frames uncompressed. CPU is the sum of every Durable Object invocation, fetch or alarm, between consecutive fragment reads, so there is no per-slice join. Per-slice Observability matches were ambiguous here because the driver's own stats read adds a second short invocation to most windows.</p>
+<table>
+<thead>
+<tr>
+<th>Cell</th>
+<th style="text-align:right">CPU per interval, median ms</th>
+<th style="text-align:right">Faults per slice</th>
+<th style="text-align:right">Column bytes read per slice</th>
+<th style="text-align:right"><code>deflateInBytes</code> per slice</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>delta off</td>
+<td style="text-align:right">2,199</td>
+<td style="text-align:right">674</td>
+<td style="text-align:right">101 MB</td>
+<td style="text-align:right">14.6 MB</td>
+</tr>
+<tr>
+<td>raw frames</td>
+<td style="text-align:right">3,666</td>
+<td style="text-align:right">745</td>
+<td style="text-align:right">117 MB</td>
+<td style="text-align:right">0</td>
+</tr>
+</tbody>
+</table>
+<h3 id="what-the-two-passes-support" class="tsd-anchor-link">What the Two Passes Support<a href="#what-the-two-passes-support" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h3>
+<ul>
+<li><strong>Frame compression is not the CPU cost.</strong> Raw frames do no deflate and no inflate and cost 1.67x more than the compressed cell.</li>
+<li><strong>Delta is at most a fifth of it.</strong> Delta off read 1,920 ms against 2,448 ms in pass one on the longest-wall join, but those are different windows, so this is a bound, not a difference.</li>
+<li><strong>The CPU tracks the faults.</strong> A slice faults 674 to 930 pages, and each fault reads one 128 KiB column (about 150 KB) and keeps one frame, so neighbouring frames in the same column are read again. Within a cell, CPU correlates 0.49 to 0.73 with faults and with bytes read. A regression across both cells is not reported, because the counters are collinear.</li>
+<li><strong>A deployed fault costs far more than a local one.</strong> The same read pattern on Bun with in-memory SQLite (700 random faults of 64 KiB pages) reproduces the counters, 133 KB read and 46 MB inflated, at 108 us a fault. Deployed CPU per fault is about 3 ms, but that divides the whole interval by the faults and so includes the slice's PHP run, which makes it an upper bound on the fault cost. How much of the gap is the read path is not identified.</li>
+<li><strong>The epoch store reads 8 pages per row,</strong> so one row read serves eight neighbours. <code>space()</code> reads a column per frame. That difference is the lead, and it is a read-path change, not a codec change.</li>
+</ul>
+<p>Not measured: a deployed cell with the epoch store in the second pass, chain-to-chain spread, and deflate time on a deployed isolate in isolation. The pass-two result rests on the cells above and on pass one's epoch figure from a different window.</p>
 <h2 id="platform-limits" class="tsd-anchor-link">Platform Limits<a href="#platform-limits" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p>Each limit was measured on a deployed Durable Object. What each one broke:</p>
 <table>
@@ -691,6 +896,7 @@ pool. Deployed durability and latency remain unmeasured for format 3.</p>
 <li><strong>Deployed timers do not advance during synchronous code.</strong> A per-op figure is <code>(time for n operations - time for n = 0) / n</code> over a bulk loop, with interleaved repetitions. Per-op values are not read from a single call.</li>
 <li><strong>Local figures understate deployed ones.</strong> Local workerd reads ran 2.3 us native and 1.4 us wasm, against 4.95 us and 4.07 us deployed (plan). Use the deployed figure for any decision that depends on absolute cost.</li>
 <li><strong>Node is not workerd.</strong> K3, X14, D2, E0, E2 and E3 ran on Node with <code>node:sqlite</code> or a wa-sqlite build. Node memory is RSS and V8 heap, and the isolate meter is <code>heapUsed</code> plus <code>arrayBuffers</code>. Workerd ran for E4 (sync deflate), for R1's local smoke and for the fragmentation plan's billing table.</li>
+<li><strong>Sum CPU over an interval before joining it to a slice.</strong> A request window often holds two Durable Object invocations, the slice and a short stats read. Summing every invocation between two counter reads needs no join, and it includes alarm-driven slices.</li>
 <li><strong>Billed rows come from the site meter.</strong> Read <code>rowsToday</code> from <code>/serve-stats</code> before and after each lane, and do not poll during it. The account-wide total printed by <code>live-deploy</code> mixes every object.</li>
 <li><strong>Quota gates change which runs happen.</strong> The free-plan preflight refused several lagoon and simple_oauth runs (F1, F2). A refused run has no figure. Plan differences between fixtures make cross-fixture ratios meaningless.</li>
 <li><strong>Sample sizes are small.</strong> E0, E2 and E3 used one seed. F1 used two pairs per arm and B1 one pair. Bytes and rows are deterministic in the sweeps, so they have no run-to-run spread. E2's timers came from two reps per cell.</li>
@@ -713,7 +919,7 @@ pool. Deployed durability and latency remain unmeasured for format 3.</p>
 <li><strong>Deployed items not measured:</strong>
 <ul>
 <li>workerd memory with the packed engine;</li>
-<li>deflate inside a deployed workerd;</li>
+<li>deflate inside a deployed workerd, in isolation (the raw-frame cell shows it is not the dominant slice cost);</li>
 <li>forward conversion time at 50 and 100 MiB against the 30 s <code>blockConcurrencyWhile</code> limit;</li>
 <li>nested native transactions with a 2 MB row;</li>
 <li>the streamed R2 snapshot from a Durable Object;</li>
@@ -772,11 +978,20 @@ pool. Deployed durability and latency remain unmeasured for format 3.</p>
 <li><a href="#platform-facts-it-rests-on-local-workerd-2026-12-08"><span>Platform <wbr/>Facts <wbr/>It <wbr/>Rests <wbr/>On (local workerd 2026-<wbr/>12-<wbr/>08)</span></a></li>
 <li><a href="#rows-store-level-driver-and-full-runtime-node-full-runtime-local-workerd"><span>Rows (store-<wbr/>level driver and full runtime, <wbr/>Node; full runtime, local workerd)</span></a></li>
 <li><a href="#bytes-and-encoders-e4-node"><span>Bytes and <wbr/>Encoders (<wbr/>E4, <wbr/>Node)</span></a></li>
+<li><a href="#anchors-under-shadow-slots-w1-node-real-keel-pages"><span>Anchors <wbr/>Under <wbr/>Shadow <wbr/>Slots (<wbr/>W1, <wbr/>Node, real <wbr/>Keel pages)</span></a></li>
+<li><a href="#where-a-commit-spends-cpu-w1-node-loaded-host"><span>Where a <wbr/>Commit <wbr/>Spends <wbr/>CPU (<wbr/>W1, <wbr/>Node, loaded host)</span></a></li>
+<li><a href="#keel-slices-on-paired-chains-local-workerd-on-a-loaded-linux-host"><span>Keel <wbr/>Slices on  (paired chains, local workerd on a loaded <wbr/>Linux host)</span></a></li>
 <li><a href="#keel-shaped-paging-e6-node-synthetic-heap"><span>Keel-<wbr/>Shaped <wbr/>Paging (<wbr/>E6, <wbr/>Node, synthetic heap)</span></a></li>
 <li><a href="#long-horizon-e8-node"><span>Long <wbr/>Horizon (<wbr/>E8, <wbr/>Node)</span></a></li>
 <li><a href="#latency-local-workerd-e12-client-wall-clock-per-request"><span>Latency (local workerd, <wbr/>E12, client wall clock per request)</span></a></li>
 <li><a href="#correctness-evidence-node"><span>Correctness <wbr/>Evidence (<wbr/>Node)</span></a></li>
 <li><a href="#open-items"><span>Open <wbr/>Items</span></a></li></ul></li>
+<li><a href="#deployed-keel-slices"><span>Deployed <wbr/>Keel <wbr/>Slices</span></a></li>
+<li>
+<ul>
+<li><a href="#pass-one-three-arms"><span>Pass <wbr/>One: <wbr/>Three <wbr/>Arms</span></a></li>
+<li><a href="#pass-two-delta-and-codec"><span>Pass <wbr/>Two: <wbr/>Delta and <wbr/>Codec</span></a></li>
+<li><a href="#what-the-two-passes-support"><span>What the <wbr/>Two <wbr/>Passes <wbr/>Support</span></a></li></ul></li>
 <li><a href="#platform-limits"><span>Platform <wbr/>Limits</span></a></li>
 <li><a href="#instrument-rules"><span>Instrument <wbr/>Rules</span></a></li>
 <li><a href="#limits"><span>Limits</span></a></li></ul></div></details></div>

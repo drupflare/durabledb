@@ -34,13 +34,35 @@ store value throws <code>StoreKindError</code> at construction.</p>
 <p><code>DURABLEDB_COALESCE=1</code> defers capsule flushes across native writes and outer transaction boundaries.
 It applies only to capsule stores and is off by default. Its implicit transaction assumptions have
 been tested in local workerd, but not on a deployed object. See the report before enabling it.</p>
+<p><code>DURABLEDB_CODEC</code> picks how a capsule store compresses frames: <code>deflate:N</code> (default <code>deflate:1</code>),
+<code>zstd:N</code>, or <code>raw</code>, which writes every frame uncompressed and costs more stored bytes. A frame that
+zstd cannot compress, or that the runtime refuses, is deflated instead, and a store reads any codec
+whatever the setting says. A store holding zstd frames needs a runtime with zstd to read them.
+Stored bytes depend on the zlib build: the same Keel pages stored 14.2 MB under Node's zlib and
+17.0 MB under Bun's, so compare figures from one runtime only. Keep the default. Zstandard saves
+about 5% over deflate level 1, and raw frames cost more CPU on a deployed object, not less.</p>
 <p><code>fragment.hold()</code> returns a release function that delays scheduled packed flushes until all holds are
 released. Release it in a <code>finally</code> block. A native write or <code>storage.sync()</code> flushes held writes first.
 Do not acknowledge work whose durability depends on a hold before release.</p>
+<p><code>fragment.inTransaction()</code> is true while a transaction frame or a packed SQL transaction is open.
+Inside one, <code>flush()</code> does nothing, and the transaction's own commit writes the staged pages in the
+same native callback, so they roll back with it.</p>
 <p><code>fragment.space(domain, pageSize)</code> opens a binary address space on a capsule store. Domain 0 belongs
 to SQLite. <code>read(page)</code> returns a page, <code>write(page, bytes)</code> stages a whole page, <code>truncate(bytes)</code>
 changes its size, and <code>retire()</code> stages a tombstone for the domain. These changes share the store's
-flush with packed SQL. The page size cannot exceed the store's frame size.</p>
+flush with packed SQL. The page size cannot exceed the store's frame size. Pass <code>{ delta: false }</code> as
+a third argument to store every rewritten page whole, which skips decoding the previous version on
+each write; it applies to that run only, and deltas already stored still read. Pass <code>{ shadow: true }</code>
+to also write a page's partner slot (<code>p</code> pairs with <code>p ^ 1</code>) on its first write, so the partner's
+first rewrite is a delta. A partner that was never written then reads the first write's bytes, not
+zeros, so track which slot is committed. The size covers both slots of the last pair. In a shadow
+space, writing zeros to a page that was never written records an explicit zero entry of a few
+directory bytes. That entry is what keeps a later first write of the partner from filling a slot
+that was committed as zeros.</p>
+<p>A read of a page returns one 128 KiB column of its capsule and keeps only the frame, so a slice
+that faults many pages reads many columns. On a deployed Keel chain that was 674 to 930 faults and
+100 to 145 MB of column reads a slice, and it is where the slice's extra CPU follows. A column is
+not cached, so two faults in the same column read it twice. The report has the figures.</p>
 <h2 id="choose-which-host-tables-pack" class="tsd-anchor-link">Choose Which Host Tables Pack<a href="#choose-which-host-tables-pack" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h2>
 <p><code>DURABLEDB_NATIVE_PREFIX</code> (default <code>cfw_</code>) keeps every table with that prefix native. Every other table
 is packed. <code>DURABLEDB_PACK</code> overrides the prefix rule for host tables. It takes a comma list of exact
@@ -135,6 +157,14 @@ fields:</p>
 <tr>
 <td><code>encodedBytes</code>, <code>carriedBytes</code>, <code>elided</code></td>
 <td>Page bytes encoded, live bytes carried, and page-1 counter-only commits elided</td>
+</tr>
+<tr>
+<td><code>frameReadBytes</code>, <code>deflateInBytes</code>, <code>inflateOutBytes</code></td>
+<td>Bytes of BLOB columns read for frame reads, bytes compressed, and bytes decompressed for reads</td>
+</tr>
+<tr>
+<td><code>storedBytes</code>, <code>openBytes</code></td>
+<td>Capsule row bytes written, and bytes in the capsule still being filled</td>
 </tr>
 <tr>
 <td><code>shadow</code></td>
