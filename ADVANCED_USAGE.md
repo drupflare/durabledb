@@ -39,11 +39,13 @@ store value throws `StoreKindError` at construction.
 It applies only to capsule stores and is off by default. Its implicit transaction assumptions have
 been tested in local workerd, but not on a deployed object. See the report before enabling it.
 
-`DURABLEDB_CODEC` picks how a capsule store compresses frames: `deflate:N` (default `deflate:1`) or
-`zstd:N`. A frame that zstd cannot compress, or that the runtime refuses, is deflated instead, and a
-store reads either codec whatever the setting says. A store holding zstd frames needs a runtime with
-zstd to read them. Stored bytes depend on the zlib build: the same Keel pages stored 14.2 MB under
-Node's zlib and 17.0 MB under Bun's, so compare figures from one runtime only.
+`DURABLEDB_CODEC` picks how a capsule store compresses frames: `deflate:N` (default `deflate:1`),
+`zstd:N`, or `raw`, which writes every frame uncompressed and costs more stored bytes. A frame that
+zstd cannot compress, or that the runtime refuses, is deflated instead, and a store reads any codec
+whatever the setting says. A store holding zstd frames needs a runtime with zstd to read them.
+Stored bytes depend on the zlib build: the same Keel pages stored 14.2 MB under Node's zlib and
+17.0 MB under Bun's, so compare figures from one runtime only. Keep the default. Zstandard saves
+about 5% over deflate level 1, and raw frames cost more CPU on a deployed object, not less.
 
 `fragment.hold()` returns a release function that delays scheduled packed flushes until all holds are
 released. Release it in a `finally` block. A native write or `storage.sync()` flushes held writes first.
@@ -65,6 +67,11 @@ zeros, so track which slot is committed. The size covers both slots of the last 
 space, writing zeros to a page that was never written records an explicit zero entry of a few
 directory bytes. That entry is what keeps a later first write of the partner from filling a slot
 that was committed as zeros.
+
+A read of a page returns one 128 KiB column of its capsule and keeps only the frame, so a slice
+that faults many pages reads many columns. On a deployed Keel chain that was 674 to 930 faults and
+100 to 145 MB of column reads a slice, and it is where the slice's extra CPU follows. A column is
+not cached, so two faults in the same column read it twice. The report has the figures.
 
 ## Choose Which Host Tables Pack
 
