@@ -1,5 +1,5 @@
 import { openStore, readTables, type StoreKind } from '../continuum/open.js';
-import { type AddressSpace, addressSpace } from '../continuum/space.js';
+import { type AddressSpace, addressSpace, type SpaceOptions } from '../continuum/space.js';
 import { type CapsuleOptions, CapsuleStore } from '../continuum/store.js';
 import { identifiers, leadingKeyword, scan } from '../sql-scan.js';
 import { buildPacked, type ConvertHost, forward, type Pass, reverse, unlist } from './convert.js';
@@ -345,6 +345,33 @@ export interface FragmentStats {
 	 */
 	carriedBytes: number | null;
 	/**
+	 * Bytes of capsule rows written, directory included, or `null` for a page store.
+	 * Moves when a capsule row is written, including a full capsule written mid-transaction.
+	 * @since 1.1.0
+	 */
+	storedBytes: number | null;
+	/**
+	 * Bytes in the capsule being filled but not yet written, or `null` for a page store.
+	 * `storedBytes + openBytes` is what the next flush would add to what is already stored.
+	 * @since 1.1.0
+	 */
+	openBytes: number | null;
+	/**
+	 * Bytes of BLOB columns read to serve frame reads, or `null` for a page store.
+	 * @since 1.1.0
+	 */
+	frameReadBytes: number | null;
+	/**
+	 * Raw bytes passed to the frame compressor, or `null` for a page store.
+	 * @since 1.1.0
+	 */
+	deflateInBytes: number | null;
+	/**
+	 * Bytes the frame decompressor produced for reads, or `null` for a page store.
+	 * @since 1.1.0
+	 */
+	inflateOutBytes: number | null;
+	/**
 	 * Page-1 changes elided when only the SQLite change counter differed, or `null` for a page store.
 	 * @since 1.1.0
 	 */
@@ -570,12 +597,13 @@ export class FragmentRuntime {
 	 *
 	 * @param domain - Positive integer identifying the domain.
 	 * @param pageSize - Page size in bytes, bounded by the capsule store's frame size.
+	 * @param opts - Per-run options; `delta: false` stores every rewritten page whole.
 	 * @returns An address space for the domain.
 	 * @throws `StoreFlushError` if the packed store is not a capsule store.
 	 * @throws `RangeError` if the domain or page size is invalid or the page size has changed.
 	 * @since 1.1.0
 	 */
-	space(domain: number, pageSize: number): AddressSpace {
+	space(domain: number, pageSize: number, opts?: SpaceOptions): AddressSpace {
 		this.#ensureStarted();
 		const store = this.#store;
 		if (!(store instanceof CapsuleStore)) {
@@ -583,20 +611,25 @@ export class FragmentRuntime {
 				'address spaces need a capsule store; set DURABLEDB_STORE=capsules'
 			);
 		}
-		return addressSpace(store, domain, pageSize, () => this.#schedule());
+		return addressSpace(store, domain, pageSize, () => this.#schedule(), opts);
 	}
 
 	/** Returns the current store and conversion counters. */
 	stats(): FragmentStats {
-		const store = this.#store?.stats();
-		const carry = this.#carry;
 		const capsule = this.#store instanceof CapsuleStore ? this.#store.stats() : null;
+		const store = capsule ?? this.#store?.stats();
+		const carry = this.#carry;
 		return {
 			store: this.#store === null ? null : capsule !== null ? 'capsules' : 'pages',
 			capsuleRows: capsule?.capsuleRows ?? null,
 			compactionRows: capsule?.compactionRows ?? null,
 			encodedBytes: capsule?.encodedBytes ?? null,
 			carriedBytes: capsule?.carriedBytes ?? null,
+			storedBytes: capsule?.storedBytes ?? null,
+			openBytes: capsule?.openBytes ?? null,
+			frameReadBytes: capsule?.frameReadBytes ?? null,
+			deflateInBytes: capsule?.deflateInBytes ?? null,
+			inflateOutBytes: capsule?.inflateOutBytes ?? null,
 			elided: capsule?.elided ?? null,
 			held: this.#holds > 0,
 			engineStarted: this.#db !== null,
@@ -614,6 +647,16 @@ export class FragmentRuntime {
 			compressed: store?.compressed ?? null,
 			bytesSaved: carry.bytesSaved + (store?.bytesSaved ?? 0)
 		};
+	}
+
+	/**
+	 * Whether a transaction frame or a packed SQL transaction is open. Inside one, `flush()` does
+	 * nothing and the staged pages are written by the transaction's own commit.
+	 *
+	 * @since 1.1.0
+	 */
+	inTransaction(): boolean {
+		return this.#frames.length > 0 || this.#inTransaction();
 	}
 
 	// writes staged pages and the table list to native rows; no-op unless the engine is idle
@@ -1121,7 +1164,7 @@ export class FragmentRuntime {
 		const engine = this.#ensureStarted();
 		const db = this.#db!;
 		const store = this.#store!;
-		const faults = store.stats().faults;
+		const faults = store.faults();
 		const staged = store.pending();
 		takeVfsError(store);
 		let result: ExecResult;
@@ -1141,7 +1184,7 @@ export class FragmentRuntime {
 			}
 		}
 		this.#schedule();
-		return new PackedCursor(result, store.stats().faults - faults);
+		return new PackedCursor(result, store.faults() - faults);
 	}
 
 	// a store error inside a VFS callback reached sqlite as IOERR; the original is the one to report

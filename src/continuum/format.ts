@@ -12,6 +12,7 @@ export const KIND_FULL = 1;
 export const KIND_DELTA = 2;
 export const CODEC_RAW = 0;
 export const CODEC_DEFLATE = 1;
+export const CODEC_ZSTD = 2;
 
 export interface FrameRec {
 	raw: number;
@@ -69,9 +70,12 @@ export function concat(parts: readonly Uint8Array[], length: number): Uint8Array
 	return out;
 }
 
-interface Zlib {
+export interface Zlib {
 	deflateRawSync(data: Uint8Array, opts: { level: number }): Uint8Array;
 	inflateRawSync(data: Uint8Array): Uint8Array;
+	zstdCompressSync?(data: Uint8Array, opts: { params: Record<number, number> }): Uint8Array;
+	zstdDecompressSync?(data: Uint8Array): Uint8Array;
+	constants?: Record<string, number>;
 }
 
 interface Host {
@@ -236,7 +240,7 @@ export function parseDir(raw: Uint8Array): Dir {
 		sum: r.u32()
 	}));
 	for (const f of frames) {
-		if (f.codec !== CODEC_RAW && f.codec !== CODEC_DEFLATE)
+		if (f.codec !== CODEC_RAW && f.codec !== CODEC_DEFLATE && f.codec !== CODEC_ZSTD)
 			throw new StoreCorruptError('CapsuleStore: unknown frame codec');
 	}
 	const n = r.v();

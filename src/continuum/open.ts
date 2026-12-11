@@ -31,6 +31,32 @@ export function parseStoreKind(value: string | undefined): StoreKind {
 	throw new StoreKindError(value);
 }
 
+/**
+ * An invalid `DURABLEDB_CODEC` value was supplied at object construction.
+ *
+ * @since 1.1.0
+ */
+export class StoreCodecError extends Error {
+	constructor(value: string) {
+		super(
+			`DURABLEDB_CODEC must be 'deflate', 'deflate:1'..'deflate:9' or 'zstd:1'..'zstd:19', not '${value}'`
+		);
+		this.name = 'StoreCodecError';
+	}
+}
+
+/** The frame codec options a `DURABLEDB_CODEC` value names; unset is deflate level 1. */
+export function parseCodec(
+	value: string | undefined
+): Pick<CapsuleOptions, 'deflateLevel' | 'zstdLevel'> {
+	if (value === undefined || value === '' || value === 'deflate') return {};
+	const m = /^(deflate|zstd):(\d{1,2})$/.exec(value);
+	const level = m === null ? 0 : Number(m[2]);
+	if (m?.[1] === 'deflate' && level >= 1 && level <= 9) return { deflateLevel: level };
+	if (m?.[1] === 'zstd' && level >= 1 && level <= 19) return { zstdLevel: level };
+	throw new StoreCodecError(value);
+}
+
 function hasTable(sql: SqlLike, name: string): boolean {
 	return (
 		sql

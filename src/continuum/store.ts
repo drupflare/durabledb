@@ -29,6 +29,7 @@ import {
 	buildDir,
 	CODEC_DEFLATE,
 	CODEC_RAW,
+	CODEC_ZSTD,
 	concat,
 	type Dir,
 	DOMAIN_SPAN,
@@ -40,6 +41,7 @@ import {
 	parseDir,
 	toBytes,
 	type Tomb,
+	type Zlib,
 	zlib
 } from './format.js';
 
@@ -49,9 +51,15 @@ const MAX_RECORD_BYTES = 2097152;
 // bytes a directory needs per entry and per frame, counted before the directory is built
 const ENTRY_BYTES = 24;
 const FIXED_BYTES = 4096;
+// a frame read returns whole BLOB columns, and substr() on one big BLOB reads all of it, so the
+// frame stream is split across columns; 16 x 128 KiB covers a 2 MiB record and still bills one row
+const COLS = 16;
+const COL_BYTES = 131072;
+const COL_NAMES = Array.from({ length: COLS }, (_, i) => `c${i}`);
+const CREATE_CAPSULE = `CREATE TABLE IF NOT EXISTS __ddb_capsule(slot INTEGER PRIMARY KEY, seq INTEGER NOT NULL, dir BLOB NOT NULL, ${COL_NAMES.map((c) => `${c} BLOB`).join(', ')})`;
 const UPSERT =
-	'INSERT INTO __ddb_capsule(slot, seq, dir, data) VALUES (?, ?, ?, ?) ' +
-	'ON CONFLICT(slot) DO UPDATE SET seq = excluded.seq, dir = excluded.dir, data = excluded.data';
+	`INSERT INTO __ddb_capsule(slot, seq, dir, ${COL_NAMES.join(', ')}) VALUES (?, ?, ?, ${COL_NAMES.map(() => '?').join(', ')}) ` +
+	`ON CONFLICT(slot) DO UPDATE SET seq = excluded.seq, dir = excluded.dir, ${COL_NAMES.map((c) => `${c} = excluded.${c}`).join(', ')}`;
 
 export interface CapsuleOptions {
 	/** Page size of domain 0, the SQLite file. */
@@ -71,6 +79,13 @@ export interface CapsuleOptions {
 	cleanSlack?: number;
 	/** Copy/add deltas against a page's anchor version. */
 	delta?: boolean;
+	/** Deflate level of a frame, 1 to 9. */
+	deflateLevel?: number;
+	/**
+	 * Zstandard level to try on a frame before deflate. A frame it cannot compress, or that the
+	 * runtime refuses, falls back to deflate. Unset means deflate only.
+	 */
+	zstdLevel?: number;
 	/** Domain 0 is a SQLite file: a commit whose only page-1 change is the change counter is held in memory. */
 	sqliteHeader?: boolean;
 	inTransaction?: () => boolean;
@@ -91,6 +106,12 @@ export interface CapsuleStats extends StoreStats {
 	rawBytes: number;
 	encodedBytes: number;
 	storedBytes: number;
+	/** Bytes of BLOB columns read to serve frame reads. */
+	frameReadBytes: number;
+	/** Raw bytes passed to the frame compressor. */
+	deflateInBytes: number;
+	/** Bytes the frame decompressor produced for reads. */
+	inflateOutBytes: number;
 	tombstones: number;
 	openBytes: number;
 }
@@ -166,6 +187,11 @@ export class CapsuleStore implements PackedStore {
 	readonly #cleanBytes: number;
 	readonly #cleanSlack: number;
 	readonly #delta: boolean;
+	readonly #deflateLevel: number;
+	readonly #zstdLevel: number;
+	// per-run choice of a domain, not stored: a delta already written still decodes
+	readonly #noDelta = new Set<number>();
+	readonly #shadow = new Set<number>();
 	readonly #sqliteHeader: boolean;
 	readonly #inTransaction: () => boolean;
 	#state: 'closed' | 'open' | 'failed' = 'closed';
@@ -187,6 +213,7 @@ export class CapsuleStore implements PackedStore {
 	#nextSeq = 1;
 	#builder: Builder;
 	#cache = new Map<number, Uint8Array>();
+	#cacheHeld = 0;
 	#frames = new Map<string, Uint8Array>();
 	#frameBytesHeld = 0;
 	#verified = new Set<string>();
@@ -206,6 +233,9 @@ export class CapsuleStore implements PackedStore {
 		rawBytes: 0,
 		encodedBytes: 0,
 		storedBytes: 0,
+		frameReadBytes: 0,
+		deflateInBytes: 0,
+		inflateOutBytes: 0,
 		stagedPeak: 0,
 		flushBytesPeak: 0
 	};
@@ -221,6 +251,16 @@ export class CapsuleStore implements PackedStore {
 		this.#cleanBytes = opts.cleanBytes ?? 1 << 20;
 		this.#cleanSlack = opts.cleanSlack ?? 8;
 		this.#delta = opts.delta ?? true;
+		this.#deflateLevel = opts.deflateLevel ?? 1;
+		this.#zstdLevel = opts.zstdLevel ?? 0;
+		if (
+			!Number.isInteger(this.#deflateLevel) ||
+			this.#deflateLevel < 1 ||
+			this.#deflateLevel > 9
+		)
+			throw new RangeError('CapsuleStore: deflateLevel is 1 to 9');
+		if (!Number.isInteger(this.#zstdLevel) || this.#zstdLevel < 0 || this.#zstdLevel > 19)
+			throw new RangeError('CapsuleStore: zstdLevel is 1 to 19');
 		this.#sqliteHeader = opts.sqliteHeader ?? false;
 		this.#inTransaction = opts.inTransaction ?? (() => false);
 		const counts = [this.pageSize, this.#capsuleBytes, this.#frameBytes, this.#stageBytes];
@@ -257,9 +297,15 @@ export class CapsuleStore implements PackedStore {
 
 	/** True when this call created the store and wrote its bootstrap rows. */
 	open(): boolean {
-		this.#run(
-			'CREATE TABLE IF NOT EXISTS __ddb_capsule(slot INTEGER PRIMARY KEY, seq INTEGER NOT NULL, dir BLOB NOT NULL, data BLOB NOT NULL)'
-		);
+		const layout = this.#select(
+			"SELECT sql FROM sqlite_master WHERE type = 'table' AND name = '__ddb_capsule'"
+		)[0];
+		if (layout !== undefined && /\bdata BLOB\b/.test(String(layout.sql))) {
+			throw new StoreCorruptError(
+				'CapsuleStore: __ddb_capsule has the single-column layout; revert to native and enable packed mode again'
+			);
+		}
+		this.#run(CREATE_CAPSULE);
 		this.#run('CREATE TABLE IF NOT EXISTS __ddb_meta(k TEXT PRIMARY KEY, v) WITHOUT ROWID');
 		const meta = new Map(
 			this.#select('SELECT k, v FROM __ddb_meta').map((r) => [String(r.k), r.v] as const)
@@ -288,6 +334,7 @@ export class CapsuleStore implements PackedStore {
 		this.#capsules.clear();
 		this.#slots.clear();
 		this.#cache.clear();
+		this.#cacheHeld = 0;
 		this.#frames.clear();
 		this.#frameBytesHeld = 0;
 		this.#verified.clear();
@@ -331,16 +378,14 @@ export class CapsuleStore implements PackedStore {
 			for (const e of dir.entries) {
 				if (this.#dead(e.domain, e.page, e.version)) continue;
 				const key = e.domain * DOMAIN_SPAN + e.page;
-				const loc =
-					e.kind === KIND_ZERO
-						? null
-						: { seq: dir.seq, frame: e.frame, offset: e.offset, length: e.length };
+				const loc = { seq: dir.seq, frame: e.frame, offset: e.offset, length: e.length };
 				const cur = this.#index.get(key);
 				if (cur === undefined || e.version > cur.version) {
 					if (
 						e.kind === KIND_DELTA &&
 						cur !== undefined &&
 						cur.version === e.anchor &&
+						cur.kind !== KIND_ZERO &&
 						cur.loc !== null
 					) {
 						this.#anchors.set(key, { version: e.anchor, loc: cur.loc });
@@ -358,7 +403,11 @@ export class CapsuleStore implements PackedStore {
 					});
 				} else if (e.version === cur.version) {
 					cur.loc = loc;
-				} else if (cur.kind === KIND_DELTA && e.version === cur.anchor && loc !== null) {
+				} else if (
+					cur.kind === KIND_DELTA &&
+					e.version === cur.anchor &&
+					e.kind !== KIND_ZERO
+				) {
 					this.#anchors.set(key, { version: e.version, loc });
 				}
 			}
@@ -379,7 +428,11 @@ export class CapsuleStore implements PackedStore {
 	// ---- domains and pages
 
 	/** Declares a binary domain; its page size is fixed once declared. Domain 0 is the SQLite file. */
-	declare(domain: number, pageSize: number): void {
+	declare(
+		domain: number,
+		pageSize: number,
+		opts: { delta?: boolean; shadow?: boolean } = {}
+	): void {
 		this.#need();
 		if (!Number.isInteger(domain) || domain < 1 || domain >= 1 << 20)
 			throw new RangeError('CapsuleStore: bad domain');
@@ -391,6 +444,10 @@ export class CapsuleStore implements PackedStore {
 			throw new RangeError(`CapsuleStore: domain ${domain} has page size ${d.pageSize}`);
 		}
 		if (d === undefined) this.#domains.set(domain, { pageSize, size: 0 });
+		if (opts.delta === false) this.#noDelta.add(domain);
+		else this.#noDelta.delete(domain);
+		if (opts.shadow === true) this.#shadow.add(domain);
+		else this.#shadow.delete(domain);
 	}
 
 	domains(): number[] {
@@ -408,18 +465,27 @@ export class CapsuleStore implements PackedStore {
 		return this.#sizes.get(domain) ?? this.#domains.get(domain)?.size ?? 0;
 	}
 
+	#uncache(key: number): void {
+		const img = this.#cache.get(key);
+		if (img === undefined) return;
+		this.#cache.delete(key);
+		this.#cacheHeld -= img.length;
+	}
+
 	read(page: number, domain = 0): Uint8Array {
 		this.#need();
 		this.#checkPage(page);
 		const ps = this.pageSizeOf(domain);
 		const key = domain * DOMAIN_SPAN + page;
 		if (this.#staged.has(key)) return this.#staged.get(key)?.slice() ?? new Uint8Array(ps);
-		if (page * ps >= this.size(domain) || page * ps >= this.#committedVisible(domain))
-			return new Uint8Array(ps);
+		if (page * ps >= this.size(domain)) return new Uint8Array(ps);
+		// the open capsule and the transient copies hold this transaction's writes, which may lie past
+		// the committed size (every page of a first chain does)
 		const open = this.#builder.latest.get(key);
 		if (open !== undefined) return this.#builderImage(this.#builder, open, ps);
 		const t = this.#transient.get(key);
 		if (t !== undefined) return t.slice();
+		if (page * ps >= this.#committedVisible(domain)) return new Uint8Array(ps);
 		const hit = this.#cache.get(key);
 		if (hit !== undefined) {
 			this.#cache.delete(key);
@@ -429,10 +495,9 @@ export class CapsuleStore implements PackedStore {
 		const img = this.#committed(key, ps);
 		if (this.#cacheBytes >= ps) {
 			this.#cache.set(key, img);
-			let held = this.#cache.size * this.pageSize;
-			while (held > this.#cacheBytes && this.#cache.size > 0) {
-				this.#cache.delete(this.#cache.keys().next().value!);
-				held -= this.pageSize;
+			this.#cacheHeld += img.length;
+			while (this.#cacheHeld > this.#cacheBytes && this.#cache.size > 0) {
+				this.#uncache(this.#cache.keys().next().value!);
 			}
 		}
 		return img.slice();
@@ -453,19 +518,27 @@ export class CapsuleStore implements PackedStore {
 			return;
 		}
 		// a binary page leaves the caller's memory now, as its encoded form in the open capsule
-		this.#cache.delete(key);
+		this.#uncache(key);
 		const committed =
 			page * ps < this.#committedVisible(domain) ? this.#committed(key, ps) : null;
 		const prior = this.#builder.latest.get(key);
-		if (prior === undefined && committed !== null && same(data, committed)) return;
+		const shadow = this.#shadow.has(domain) && this.#delta && !this.#noDelta.has(domain);
+		// a zero page in a shadow slot needs an entry, or a later alias of its partner fills it
+		const shadowZero =
+			shadow && prior === undefined && this.#index.get(key) === undefined && isZero(data);
+		if (!shadowZero && prior === undefined && committed !== null && same(data, committed))
+			return;
 		if (
+			!shadowZero &&
 			prior === undefined &&
 			committed === null &&
 			isZero(data) &&
 			this.#index.get(key) === undefined
 		)
 			return;
-		this.#place(this.#encode(key, data, ps, committed), true);
+		const entry = this.#encode(key, data, ps, committed);
+		this.#place(entry, true);
+		if (entry.kind === KIND_FULL && shadow) this.#alias(domain, page, ps);
 	}
 
 	truncate(bytes: number, domain = 0): void {
@@ -493,7 +566,7 @@ export class CapsuleStore implements PackedStore {
 			}
 			for (const k of [...this.#cache.keys()]) {
 				if (Math.floor(k / DOMAIN_SPAN) === domain && k % DOMAIN_SPAN >= edge)
-					this.#cache.delete(k);
+					this.#uncache(k);
 			}
 			const b = this.#builder;
 			for (const [k, i] of [...b.latest]) {
@@ -657,6 +730,10 @@ export class CapsuleStore implements PackedStore {
 		}
 	}
 
+	faults(): number {
+		return this.#c.faults;
+	}
+
 	stats(): CapsuleStats {
 		let stored = 0;
 		let live = 0;
@@ -668,7 +745,7 @@ export class CapsuleStore implements PackedStore {
 			segments: this.#capsules.size,
 			flushes: this.#c.flushes,
 			faults: this.#c.faults,
-			cacheBytes: this.#cache.size * this.pageSize,
+			cacheBytes: this.#cacheHeld,
 			compactions: this.#c.carried > 0 ? 1 : 0,
 			fullFolds: 0,
 			forcedFolds: 0,
@@ -696,6 +773,9 @@ export class CapsuleStore implements PackedStore {
 			rawBytes: this.#c.rawBytes,
 			encodedBytes: this.#c.encodedBytes,
 			storedBytes: stored,
+			frameReadBytes: this.#c.frameReadBytes,
+			deflateInBytes: this.#c.deflateInBytes,
+			inflateOutBytes: this.#c.inflateOutBytes,
 			tombstones: this.#tombs.length,
 			openBytes: this.#builder.stored + this.#builder.openLen
 		};
@@ -725,6 +805,7 @@ export class CapsuleStore implements PackedStore {
 		const cur = this.#index.get(key);
 		if (
 			this.#delta &&
+			!this.#noDelta.has(Math.floor(key / DOMAIN_SPAN)) &&
 			committed !== null &&
 			cur !== undefined &&
 			cur.kind !== KIND_ZERO &&
@@ -784,13 +865,38 @@ export class CapsuleStore implements PackedStore {
 		if (b.openLen === 0) return;
 		const raw = concat(b.open, b.openLen);
 		const z = zlib();
-		const packed = z === null ? null : toBytes(z.deflateRawSync(raw, { level: 1 }));
-		const deflated = packed !== null && packed.length < raw.length;
-		const data = deflated ? packed : raw;
-		b.frames.push({ data, raw: b.openLen, codec: deflated ? CODEC_DEFLATE : CODEC_RAW });
+		let data = raw;
+		let codec = CODEC_RAW;
+		if (z !== null) {
+			this.#c.deflateInBytes += raw.length;
+			const zstd = this.#zstd(z, raw);
+			if (zstd !== null && zstd.length < raw.length) {
+				data = zstd;
+				codec = CODEC_ZSTD;
+			} else {
+				const deflated = toBytes(z.deflateRawSync(raw, { level: this.#deflateLevel }));
+				if (deflated.length < raw.length) {
+					data = deflated;
+					codec = CODEC_DEFLATE;
+				}
+			}
+		}
+		b.frames.push({ data, raw: b.openLen, codec });
 		b.stored += data.length;
 		b.open = [];
 		b.openLen = 0;
+	}
+
+	// a runtime may refuse some inputs (workerd's zstd threw on 13 of 645 Keel pages), so a throw falls back
+	#zstd(z: Zlib, raw: Uint8Array): Uint8Array | null {
+		const level = z.constants?.['ZSTD_c_compressionLevel'];
+		if (this.#zstdLevel === 0 || z.zstdCompressSync === undefined || level === undefined)
+			return null;
+		try {
+			return toBytes(z.zstdCompressSync(raw, { params: { [level]: this.#zstdLevel } }));
+		} catch {
+			return null;
+		}
 	}
 
 	#room(b: Builder): number {
@@ -814,7 +920,7 @@ export class CapsuleStore implements PackedStore {
 	 * Appends an entry to the open capsule. A capsule that cannot take it is written first when
 	 * `write` is set, so a spill is always a full capsule; otherwise the entry is refused.
 	 */
-	#place(e: Entry & { bytes: Uint8Array | null }, write: boolean): boolean {
+	#place(e: Entry & { bytes: Uint8Array | null }, write: boolean, alias?: Loc): boolean {
 		let b = this.#builder;
 		const len = e.bytes?.length ?? 0;
 		if (len > 0 && b.openLen + len > this.#frameBytes) this.#closeFrame(b);
@@ -828,7 +934,11 @@ export class CapsuleStore implements PackedStore {
 		if (!e.carried) e.version = b.seq;
 		const prior = b.latest.get(e.key);
 		if (prior !== undefined && !e.carried) b.dead.add(prior);
-		b.locs.push({ seq: b.seq, frame: b.frames.length, offset: b.openLen, length: len });
+		b.locs.push(
+			alias
+				? { ...alias }
+				: { seq: b.seq, frame: b.frames.length, offset: b.openLen, length: len }
+		);
 		b.entries.push({
 			key: e.key,
 			kind: e.kind,
@@ -845,6 +955,29 @@ export class CapsuleStore implements PackedStore {
 		return true;
 	}
 
+	// the partner shares the first write's frame bytes, so its first rewrite deltas against them
+	#alias(domain: number, page: number, ps: number): void {
+		const partner = page % 2 === 0 ? page + 1 : page - 1;
+		const key = domain * DOMAIN_SPAN + partner;
+		if (this.#index.get(key) !== undefined || this.#builder.latest.get(key) !== undefined)
+			return;
+		const src = this.#builder.locs.at(-1)!;
+		const placed = this.#place(
+			{
+				key,
+				kind: KIND_FULL,
+				version: 0,
+				anchor: 0,
+				carried: false,
+				anchorLoc: null,
+				bytes: null
+			},
+			false,
+			src
+		);
+		if (placed) this.#sizes.set(domain, Math.max(this.size(domain), (partner + 1) * ps));
+	}
+
 	#builderImage(b: Builder, i: number, ps: number): Uint8Array {
 		const e = b.entries[i]!;
 		const loc = b.locs[i]!;
@@ -852,7 +985,10 @@ export class CapsuleStore implements PackedStore {
 		let frame: Uint8Array;
 		if (loc.frame < b.frames.length) {
 			const f = b.frames[loc.frame]!;
-			frame = f.codec === CODEC_RAW ? f.data : inflate(f.data, f.raw, `open:${loc.frame}`);
+			frame =
+				f.codec === CODEC_RAW
+					? f.data
+					: inflate(f.data, f.raw, `open:${loc.frame}`, f.codec);
 		} else frame = concat(b.open, b.openLen);
 		const bytes = frame.subarray(loc.offset, loc.offset + loc.length);
 		if (e.kind === KIND_FULL) return bytes.slice();
@@ -915,7 +1051,7 @@ export class CapsuleStore implements PackedStore {
 		if (final && owed) carried = this.#carry();
 		if (owed || this.#builder.entries.length > 0) this.#writeBuilder();
 		else this.#sizes.clear();
-		if (final) this.#transient.forEach((_v, k) => this.#cache.delete(k));
+		if (final) this.#transient.forEach((_v, k) => this.#uncache(k));
 		const rows = this.#c.capsuleRows - before;
 		void capsules0;
 		return { rows, capsules: rows, carried, bytes: this.#c.storedBytes - written0 };
@@ -953,34 +1089,51 @@ export class CapsuleStore implements PackedStore {
 			if (this.#room(this.#builder) < need + victim.live * ENTRY_BYTES + this.#frameBytes)
 				continue;
 			const moving: (Entry & { bytes: Uint8Array | null })[] = [];
+			// an alias partner shares its first write's old loc, so the pair's bytes are carried once
+			const first = new Map<string, number>();
+			const sharer: (number | undefined)[] = [];
+			const take = (loc: Loc, e: Entry) => {
+				// a zero entry holds no bytes and its loc repeats, so it is never a shared frame
+				if (e.kind === KIND_ZERO) {
+					sharer.push(undefined);
+					moving.push({ ...e, bytes: null });
+					return;
+				}
+				const id = `${loc.seq}:${loc.frame}:${loc.offset}:${loc.length}`;
+				const at = first.get(id);
+				sharer.push(at);
+				if (at === undefined) first.set(id, moving.length);
+				moving.push({ ...e, bytes: at === undefined ? this.#raw(loc).slice() : null });
+			};
 			for (const [key, cur] of this.#index) {
 				if (cur.loc?.seq !== victim.seq || this.#cut(key, cur.version)) continue;
-				moving.push({
+				take(cur.loc, {
 					key,
 					kind: cur.kind,
 					version: cur.version,
 					anchor: cur.anchor,
 					carried: true,
-					anchorLoc: null,
-					bytes: this.#raw(cur.loc).slice()
+					anchorLoc: null
 				});
 			}
 			for (const [key, a] of this.#anchors) {
 				if (a.loc.seq !== victim.seq || this.#cut(key, a.version)) continue;
-				moving.push({
+				take(a.loc, {
 					key,
 					kind: KIND_FULL,
 					version: a.version,
 					anchor: 0,
 					carried: true,
-					anchorLoc: null,
-					bytes: this.#raw(a.loc).slice()
+					anchorLoc: null
 				});
 			}
 			// a victim that does not fit whole stays where it is for what did not move; nothing is lost
+			const locs: Loc[] = [];
 			let placed = 0;
-			for (const m of moving) {
-				if (!this.#place(m, false)) break;
+			for (let i = 0; i < moving.length; i++) {
+				const s = sharer[i];
+				if (!this.#place(moving[i]!, false, s === undefined ? undefined : locs[s])) break;
+				locs[i] = this.#builder.locs.at(-1)!;
 				placed++;
 			}
 			bytes += victim.liveBytes;
@@ -1051,7 +1204,10 @@ export class CapsuleStore implements PackedStore {
 			throw new StoreFlushError(`CapsuleStore: capsule ${b.seq} is over the record cap`);
 		}
 		const slot = this.#freeSlot(b);
-		const rows = this.#run(UPSERT, slot, b.seq, dir, data);
+		const cols = COL_NAMES.map((_, i) =>
+			data.length > i * COL_BYTES ? data.subarray(i * COL_BYTES, (i + 1) * COL_BYTES) : null
+		);
+		const rows = this.#run(UPSERT, slot, b.seq, dir, ...cols);
 		this.#c.capsuleRows += rows;
 		if (keep.every((i) => b.entries[i]!.carried)) this.#c.compactionRows += rows;
 		this.#c.storedBytes += dir.length + data.length;
@@ -1080,19 +1236,20 @@ export class CapsuleStore implements PackedStore {
 				) {
 					this.#index.delete(key);
 					this.#anchors.delete(key);
-					this.#cache.delete(key);
+					this.#uncache(key);
 				}
 			}
 		}
 		for (const i of keep) {
 			const e = b.entries[i]!;
-			const loc = e.kind === KIND_ZERO ? null : b.locs[i]!;
+			const loc = b.locs[i]!;
 			if (e.carried) {
 				const cur = this.#index.get(e.key);
 				if (cur !== undefined && cur.version === e.version) cur.loc = loc;
 				else {
 					const a = this.#anchors.get(e.key);
-					if (a !== undefined && a.version === e.version && loc !== null) a.loc = loc;
+					if (a !== undefined && a.version === e.version && e.kind !== KIND_ZERO)
+						a.loc = loc;
 				}
 				continue;
 			}
@@ -1108,7 +1265,7 @@ export class CapsuleStore implements PackedStore {
 				}
 			} else this.#anchors.delete(e.key);
 			this.#index.set(e.key, { version: e.version, kind: e.kind, loc, anchor: e.anchor });
-			this.#cache.delete(e.key);
+			this.#uncache(e.key);
 			this.#transient.delete(e.key);
 		}
 		for (const d of domains)
@@ -1242,11 +1399,14 @@ export class CapsuleStore implements PackedStore {
 		const f = c?.frames[idx];
 		if (c === undefined || f === undefined)
 			throw new StoreCorruptError(`CapsuleStore: frame ${id} is missing`);
-		// one row read returns only this frame's bytes, not the whole capsule
+		// a read returns the one or two columns the frame lies in, not the whole capsule
+		const first = Math.floor(f.at / COL_BYTES);
+		const last = Math.floor((f.at + f.stored - 1) / COL_BYTES);
+		const names = COL_NAMES.slice(first, last + 1);
+		if (last >= COLS || names.length === 0)
+			throw new StoreCorruptError(`CapsuleStore: frame ${id} lies outside the record`);
 		const row = this.#select(
-			'SELECT seq, substr(data, ?, ?) AS d FROM __ddb_capsule WHERE slot = ?',
-			f.at + 1,
-			f.stored,
+			`SELECT seq, ${names.join(', ')} FROM __ddb_capsule WHERE slot = ?`,
 			c.slot
 		)[0];
 		if (row === undefined || Number(row.seq) !== seq) {
@@ -1254,13 +1414,24 @@ export class CapsuleStore implements PackedStore {
 				`CapsuleStore: capsule ${seq} is missing from slot ${c.slot}`
 			);
 		}
-		const stored = toBytes(row.d);
+		const parts = names.map((n) => toBytes(row[n]));
+		for (const part of parts) this.#c.frameReadBytes += part.length;
+		const base = f.at - first * COL_BYTES;
+		const joined =
+			parts.length === 1
+				? parts[0]!
+				: concat(
+						parts,
+						parts.reduce((n, p) => n + p.length, 0)
+					);
+		const stored = joined.subarray(base, base + f.stored);
 		if (!this.#verified.has(id)) {
 			if (stored.length !== f.stored || fnv1a(stored) !== f.sum)
 				throw new StoreCorruptError(`CapsuleStore: frame ${id} fails its checksum`);
 			this.#verified.add(id);
 		}
-		const data = f.codec === CODEC_RAW ? stored.slice() : inflate(stored, f.raw, id);
+		const data = f.codec === CODEC_RAW ? stored.slice() : inflate(stored, f.raw, id, f.codec);
+		if (f.codec !== CODEC_RAW) this.#c.inflateOutBytes += data.length;
 		this.#frames.set(id, data);
 		this.#frameBytesHeld += data.length;
 		while (this.#frameBytesHeld > this.#frameCacheBytes && this.#frames.size > 1) {
@@ -1296,13 +1467,17 @@ export class CapsuleStore implements PackedStore {
 	}
 }
 
-function inflate(stored: Uint8Array, raw: number, id: string): Uint8Array {
+function inflate(stored: Uint8Array, raw: number, id: string, codec: number): Uint8Array {
 	const z = zlib();
 	if (z === null)
-		throw new StoreCorruptError(`CapsuleStore: frame ${id} is deflated; zlib is required`);
+		throw new StoreCorruptError(`CapsuleStore: frame ${id} is compressed; zlib is required`);
+	if (codec === CODEC_ZSTD && z.zstdDecompressSync === undefined)
+		throw new StoreCorruptError(`CapsuleStore: frame ${id} is zstd; this runtime has no zstd`);
 	let out: Uint8Array;
 	try {
-		out = toBytes(z.inflateRawSync(stored));
+		out = toBytes(
+			codec === CODEC_ZSTD ? z.zstdDecompressSync!(stored) : z.inflateRawSync(stored)
+		);
 	} catch (cause) {
 		throw new StoreCorruptError(`CapsuleStore: frame ${id} does not inflate`, { cause });
 	}

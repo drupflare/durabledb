@@ -1194,14 +1194,29 @@ describe('packed mode', () => {
 		const { obj: first } = await packedSite(db);
 		first.execSql('CREATE TABLE node (nid INTEGER PRIMARY KEY, title TEXT)');
 		first.execSql("INSERT INTO node (nid, title) VALUES (1, 'one'), (2, 'two')");
-		await settle();
+		// more segments than the store memoizes, so a full scan has to read them back
+		for (let batch = 0; batch < 6; batch++) {
+			const values = Array.from(
+				{ length: 50 },
+				(_, i) => `(${10 + batch * 50 + i}, '${'x'.repeat(100)}')`
+			);
+			first.execSql(`INSERT INTO node (nid, title) VALUES ${values.join(', ')}`);
+			await settle();
+		}
 
 		const { obj } = await packedSite(db);
-		const cursor = obj.sql.exec('SELECT nid, title FROM node WHERE nid = 1');
+		// starts the store, so the open reads fall outside the measured statement
+		obj.sql.exec('SELECT 1');
+		const before = obj.fragment!.stats().faults!;
+		const cursor = obj.sql.exec('SELECT nid, title FROM node');
 		expect(cursor.columnNames).toEqual(['nid', 'title']);
-		expect(obj.fragment!.stats().faults).toBeGreaterThan(0);
+		expect(cursor.rowsRead).toBeGreaterThan(0);
+		expect(cursor.rowsRead).toBeLessThanOrEqual(obj.fragment!.stats().faults! - before);
 		expect(cursor.rowsWritten).toBe(0);
-		expect([...cursor.raw()]).toEqual([[1, 'one']]);
+		expect([...cursor.raw()].slice(0, 2)).toEqual([
+			[1, 'one'],
+			[2, 'two']
+		]);
 		expect(obj.sql.exec('SELECT nid FROM node WHERE nid = 2').one()).toEqual({ nid: 2 });
 		expect(() => obj.sql.exec('SELECT nid FROM node').one()).toThrow(/exactly one row/);
 	});

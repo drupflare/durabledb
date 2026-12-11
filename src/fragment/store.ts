@@ -78,6 +78,7 @@ export interface PackedStore {
 	discard(): void;
 	mark(): object;
 	restore(mark: object): void;
+	faults(): number;
 	stats(): StoreStats;
 }
 
@@ -478,6 +479,10 @@ export class PageStore implements PackedStore {
 		this.#staged.clear();
 		this.#stagedSize = null;
 		this.#zeroFrom = Infinity;
+	}
+
+	faults(): number {
+		return this.#faults;
 	}
 
 	stats(): StoreStats {

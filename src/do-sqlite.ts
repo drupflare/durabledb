@@ -1,14 +1,14 @@
 import { Gate } from '@drupflare/cartridge/gate';
 import { withMask } from '@drupflare/cartridge/mask';
 import { decode, encode } from './codec';
-import { parseStoreKind } from './continuum/open.js';
+import { parseCodec, parseStoreKind } from './continuum/open.js';
 import { conversionPass } from './fragment/convert.js';
 import { packEntries, parsePackList, type PackList } from './fragment/route.js';
 import { FragmentRuntime } from './fragment/runtime.js';
 import { leadingKeyword, scan } from './sql-scan.js';
 
-export { StoreKindError, type StoreKind } from './continuum/open.js';
-export type { AddressSpace } from './continuum/space.js';
+export { StoreCodecError, StoreKindError, type StoreKind } from './continuum/open.js';
+export type { AddressSpace, SpaceOptions } from './continuum/space.js';
 export { ConversionError } from './fragment/convert.js';
 export { EngineNotReadyError } from './fragment/engine.js';
 export { CrossEngineTriggerError, MixedEngineError, PackListError } from './fragment/route.js';
@@ -87,6 +87,16 @@ export interface SiteEnv {
 	 * @since 1.1.0
 	 */
 	DURABLEDB_COALESCE?: string;
+	/**
+	 * Frame codec of a capsule store: `deflate` (level 1, the default), `deflate:1` to `deflate:9`, or
+	 * `zstd:1` to `zstd:19`. Zstandard falls back to deflate for a frame the runtime refuses, and a
+	 * store reads frames of either codec whatever this says. Ignored for page stores. Invalid values
+	 * throw `StoreCodecError`. Stored bytes depend on the runtime's zlib build, so figures from
+	 * different runtimes do not compare.
+	 *
+	 * @since 1.1.0
+	 */
+	DURABLEDB_CODEC?: string;
 }
 
 /** One statement's result, in the shape a PDO statement yields. */
@@ -175,6 +185,7 @@ export class SiteDurableObject {
 		const nativePrefix = env.DURABLEDB_NATIVE_PREFIX ?? 'cfw_';
 		// a bad store kind throws at construction, whatever the flag, like a malformed pack list
 		const storeKind = parseStoreKind(env.DURABLEDB_STORE);
+		const codec = parseCodec(env.DURABLEDB_CODEC);
 		// shadow reverses a converted site like flag-off; __ddb_* goes to the mirror only
 		const pass = conversionPass(ctx.storage.sql, nativePrefix, fragmentOn, this.pack);
 		if (fragmentOn || shadowOn || pass !== null) {
@@ -184,6 +195,7 @@ export class SiteDurableObject {
 				id: ctx.id,
 				shadow: shadowOn,
 				storeKind,
+				store: codec,
 				coalesce: env.DURABLEDB_COALESCE === '1',
 				outer: () => ({
 					exec: (sql: string, ...bindings: unknown[]) => {
