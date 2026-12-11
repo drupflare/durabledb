@@ -39,7 +39,7 @@ export function parseStoreKind(value: string | undefined): StoreKind {
 export class StoreCodecError extends Error {
 	constructor(value: string) {
 		super(
-			`DURABLEDB_CODEC must be 'deflate', 'deflate:1'..'deflate:9' or 'zstd:1'..'zstd:19', not '${value}'`
+			`DURABLEDB_CODEC must be 'deflate', 'deflate:1'..'deflate:9', 'zstd:1'..'zstd:19' or 'raw', not '${value}'`
 		);
 		this.name = 'StoreCodecError';
 	}
@@ -48,8 +48,9 @@ export class StoreCodecError extends Error {
 /** The frame codec options a `DURABLEDB_CODEC` value names; unset is deflate level 1. */
 export function parseCodec(
 	value: string | undefined
-): Pick<CapsuleOptions, 'deflateLevel' | 'zstdLevel'> {
+): Pick<CapsuleOptions, 'deflateLevel' | 'zstdLevel' | 'raw'> {
 	if (value === undefined || value === '' || value === 'deflate') return {};
+	if (value === 'raw') return { raw: true };
 	const m = /^(deflate|zstd):(\d{1,2})$/.exec(value);
 	const level = m === null ? 0 : Number(m[2]);
 	if (m?.[1] === 'deflate' && level >= 1 && level <= 9) return { deflateLevel: level };

@@ -86,6 +86,8 @@ export interface CapsuleOptions {
 	 * runtime refuses, falls back to deflate. Unset means deflate only.
 	 */
 	zstdLevel?: number;
+	/** Store every frame uncompressed. Reads still inflate frames an earlier store compressed. */
+	raw?: boolean;
 	/** Domain 0 is a SQLite file: a commit whose only page-1 change is the change counter is held in memory. */
 	sqliteHeader?: boolean;
 	inTransaction?: () => boolean;
@@ -189,6 +191,7 @@ export class CapsuleStore implements PackedStore {
 	readonly #delta: boolean;
 	readonly #deflateLevel: number;
 	readonly #zstdLevel: number;
+	readonly #rawFrames: boolean;
 	// per-run choice of a domain, not stored: a delta already written still decodes
 	readonly #noDelta = new Set<number>();
 	readonly #shadow = new Set<number>();
@@ -253,6 +256,7 @@ export class CapsuleStore implements PackedStore {
 		this.#delta = opts.delta ?? true;
 		this.#deflateLevel = opts.deflateLevel ?? 1;
 		this.#zstdLevel = opts.zstdLevel ?? 0;
+		this.#rawFrames = opts.raw ?? false;
 		if (
 			!Number.isInteger(this.#deflateLevel) ||
 			this.#deflateLevel < 1 ||
@@ -867,7 +871,7 @@ export class CapsuleStore implements PackedStore {
 		const z = zlib();
 		let data = raw;
 		let codec = CODEC_RAW;
-		if (z !== null) {
+		if (z !== null && !this.#rawFrames) {
 			this.#c.deflateInBytes += raw.length;
 			const zstd = this.#zstd(z, raw);
 			if (zstd !== null && zstd.length < raw.length) {
@@ -1331,6 +1335,9 @@ export class CapsuleStore implements PackedStore {
 			c.live = 0;
 			c.liveBytes = 0;
 		}
+		// an alias partner names its twin's frame bytes, so those bytes count once; a zero entry's
+		// empty loc repeats and may coincide with a real frame's, so it never enters the set
+		const seen = new Map<number, Set<number>>();
 		const add = (loc: Loc | null) => {
 			if (loc === null) return;
 			const c = this.#capsules.get(loc.seq);
@@ -1339,6 +1346,12 @@ export class CapsuleStore implements PackedStore {
 					`CapsuleStore: an entry names missing capsule ${loc.seq}`
 				);
 			c.live++;
+			if (loc.length === 0) return;
+			let ids = seen.get(loc.seq);
+			if (ids === undefined) seen.set(loc.seq, (ids = new Set()));
+			const id = loc.frame * 2 ** 32 + loc.offset;
+			if (ids.has(id)) return;
+			ids.add(id);
 			c.liveBytes += loc.length;
 		};
 		for (const cur of this.#index.values()) add(cur.loc);

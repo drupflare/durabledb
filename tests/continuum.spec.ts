@@ -648,6 +648,32 @@ describe('continuum store', () => {
 			);
 		});
 
+		it('counts an aliased frame once when it picks a sparse capsule to carry', () => {
+			const { store } = fresh(KB);
+			store.declare(1, 1024, { shadow: true });
+			const sealed = () => store.stats().capsuleRows;
+			for (let p = 0; p < 10; p++) store.write(2 * p, noise(p + 1), 1);
+			store.flush();
+			expect(sealed()).toBeGreaterThan(0);
+			// the first capsule holds ten pages twice over; killing six of them leaves 40% live
+			for (let round = 0; round < 3; round++) {
+				for (let p = 0; p < 6; p++) {
+					store.write(2 * p, noise(100 * (round + 1) + p), 1);
+					store.write(2 * p + 1, noise(1000 * (round + 1) + p), 1);
+				}
+				store.flush();
+			}
+			expect(store.stats().carriedBytes).toBeGreaterThan(0);
+			for (let p = 0; p < 6; p++) {
+				expect(store.read(2 * p, 1)).toEqual(noise(300 + p));
+				expect(store.read(2 * p + 1, 1)).toEqual(noise(3000 + p));
+			}
+			for (let p = 6; p < 10; p++) {
+				expect(store.read(2 * p, 1)).toEqual(noise(p + 1));
+				expect(store.read(2 * p + 1, 1)).toEqual(noise(p + 1));
+			}
+		});
+
 		it('reads both slots of every aliased pair after compaction and after a reopen', () => {
 			const { store: first, reopen } = fresh(KB);
 			first.declare(1, 1024, { shadow: true });
@@ -1018,6 +1044,24 @@ describe('frame codec', () => {
 		}
 	});
 
+	it('stores raw frames without compressing and a store with another codec reads them', () => {
+		const raw = fill({ raw: true });
+		expect([...codecs(raw.db)]).toEqual([0]);
+		expect(raw.store.stats().deflateInBytes).toBe(0);
+		expect(raw.store.stats().storedBytes).toBeGreaterThan(fill({}).store.stats().storedBytes);
+		const again = raw.reopen();
+		for (let p = 0; p < 60; p++) expect(again.read(p, 1)).toEqual(img(p + 1));
+	});
+
+	it('reads frames a deflate store wrote through a raw store', () => {
+		const { db } = fill({});
+		expect(codecs(db).has(1)).toBe(true);
+		const rawStore = new CapsuleStore(new NodeSql(db), { ...KB, raw: true } as typeof KB);
+		rawStore.open();
+		rawStore.declare(1, 1024);
+		for (let p = 0; p < 60; p++) expect(rawStore.read(p, 1)).toEqual(img(p + 1));
+	});
+
 	it('refuses a level outside the codec ranges', () => {
 		for (const bad of [{ deflateLevel: 0 }, { deflateLevel: 10 }, { zstdLevel: 20 }])
 			expect(() => fresh({ ...KB, ...bad } as typeof KB)).toThrow(RangeError);
@@ -1029,6 +1073,7 @@ describe('frame codec', () => {
 		expect(parseCodec('deflate')).toEqual({});
 		expect(parseCodec('deflate:6')).toEqual({ deflateLevel: 6 });
 		expect(parseCodec('zstd:3')).toEqual({ zstdLevel: 3 });
+		expect(parseCodec('raw')).toEqual({ raw: true });
 		for (const bad of ['deflate:0', 'deflate:10', 'zstd:0', 'zstd:20', 'lz4', 'zstd', 'zstd:x'])
 			expect(() => parseCodec(bad)).toThrow(StoreCodecError);
 	});
