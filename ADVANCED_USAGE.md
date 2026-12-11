@@ -39,14 +39,32 @@ store value throws `StoreKindError` at construction.
 It applies only to capsule stores and is off by default. Its implicit transaction assumptions have
 been tested in local workerd, but not on a deployed object. See the report before enabling it.
 
+`DURABLEDB_CODEC` picks how a capsule store compresses frames: `deflate:N` (default `deflate:1`) or
+`zstd:N`. A frame that zstd cannot compress, or that the runtime refuses, is deflated instead, and a
+store reads either codec whatever the setting says. A store holding zstd frames needs a runtime with
+zstd to read them. Stored bytes depend on the zlib build: the same Keel pages stored 14.2 MB under
+Node's zlib and 17.0 MB under Bun's, so compare figures from one runtime only.
+
 `fragment.hold()` returns a release function that delays scheduled packed flushes until all holds are
 released. Release it in a `finally` block. A native write or `storage.sync()` flushes held writes first.
 Do not acknowledge work whose durability depends on a hold before release.
 
+`fragment.inTransaction()` is true while a transaction frame or a packed SQL transaction is open.
+Inside one, `flush()` does nothing, and the transaction's own commit writes the staged pages in the
+same native callback, so they roll back with it.
+
 `fragment.space(domain, pageSize)` opens a binary address space on a capsule store. Domain 0 belongs
 to SQLite. `read(page)` returns a page, `write(page, bytes)` stages a whole page, `truncate(bytes)`
 changes its size, and `retire()` stages a tombstone for the domain. These changes share the store's
-flush with packed SQL. The page size cannot exceed the store's frame size.
+flush with packed SQL. The page size cannot exceed the store's frame size. Pass `{ delta: false }` as
+a third argument to store every rewritten page whole, which skips decoding the previous version on
+each write; it applies to that run only, and deltas already stored still read. Pass `{ shadow: true }`
+to also write a page's partner slot (`p` pairs with `p ^ 1`) on its first write, so the partner's
+first rewrite is a delta. A partner that was never written then reads the first write's bytes, not
+zeros, so track which slot is committed. The size covers both slots of the last pair. In a shadow
+space, writing zeros to a page that was never written records an explicit zero entry of a few
+directory bytes. That entry is what keeps a later first write of the partner from filling a slot
+that was committed as zeros.
 
 ## Choose Which Host Tables Pack
 
@@ -126,17 +144,19 @@ Shadow mode has three costs:
 The object serves its statistics at `/__stats`, on its fetch handler. The `fragment` block has these
 fields:
 
-| Field                                                        | Meaning                                                                                  |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `mode`, `pack`, `engineStarted`, `packedTables`              | Flag value, pack list as entries, engine state                                           |
-| `flushes`, `segments`, `faults`, `heapBytes`                 | Counts from the store; any of them can be `null`                                         |
-| `conversionError`                                            | The last conversion failure, or `null`                                                   |
-| `stagedBytes`, `stagedPeakBytes`, `spills`, `flushBytesPeak` | Staged pages and spills within transactions                                              |
-| `compressed`, `bytesSaved`                                   | Whether zlib is available, and bytes deflate removed                                     |
-| `store`, `held`                                              | Open store format, and whether a hold is active                                          |
-| `capsuleRows`, `compactionRows`                              | Capsule writes and compaction-only capsule writes                                        |
-| `encodedBytes`, `carriedBytes`, `elided`                     | Page bytes encoded, live bytes carried, and page-1 counter-only commits elided           |
-| `shadow`                                                     | `disabled`, `events`, `reads`, `readMismatches`, `writeMismatches`, and related counters |
+| Field                                                        | Meaning                                                                                        |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `mode`, `pack`, `engineStarted`, `packedTables`              | Flag value, pack list as entries, engine state                                                 |
+| `flushes`, `segments`, `faults`, `heapBytes`                 | Counts from the store; any of them can be `null`                                               |
+| `conversionError`                                            | The last conversion failure, or `null`                                                         |
+| `stagedBytes`, `stagedPeakBytes`, `spills`, `flushBytesPeak` | Staged pages and spills within transactions                                                    |
+| `compressed`, `bytesSaved`                                   | Whether zlib is available, and bytes deflate removed                                           |
+| `store`, `held`                                              | Open store format, and whether a hold is active                                                |
+| `capsuleRows`, `compactionRows`                              | Capsule writes and compaction-only capsule writes                                              |
+| `encodedBytes`, `carriedBytes`, `elided`                     | Page bytes encoded, live bytes carried, and page-1 counter-only commits elided                 |
+| `frameReadBytes`, `deflateInBytes`, `inflateOutBytes`        | Bytes of BLOB columns read for frame reads, bytes compressed, and bytes decompressed for reads |
+| `storedBytes`, `openBytes`                                   | Capsule row bytes written, and bytes in the capsule still being filled                         |
+| `shadow`                                                     | `disabled`, `events`, `reads`, `readMismatches`, `writeMismatches`, and related counters       |
 
 Two gaps matter when you read these:
 

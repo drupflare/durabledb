@@ -213,7 +213,7 @@ The simple_oauth lane did not run, because the drangler module was missing on pa
 
 ## Continuum (Format 3)
 
-`DURABLEDB_STORE=capsules` replaces base fragments and the segment ring with capsules: one `__ddb_capsule(slot, seq, dir, data)` row per commit. Every figure below names its environment. None was read on a deployed object. The lab harness and its raw results are outside this repository; the lane names (E0 to E12) are the brief's.
+`DURABLEDB_STORE=capsules` replaces base fragments and the segment ring with capsules: one `__ddb_capsule(slot, seq, dir, c0 ... c15)` row per commit, with the frame stream split across sixteen 128 KiB BLOB columns so a frame read returns one or two columns instead of the whole record. Every figure below names its environment. None was read on a deployed object. The lab harness and its raw results are outside this repository; the lane names (E0 to E12) are the brief's.
 
 ### Platform Facts It Rests On (local workerd 2026-12-08)
 
@@ -272,6 +272,51 @@ The router rebuild rewrites its pages wholesale, so a delta buys nothing there. 
 
 The same router slice as a logical changeset deflated to about half the page-level bytes. That matters only to a commit over one record (E10).
 
+### Anchors Under Shadow Slots (W1, Node, real Keel pages)
+
+Pages from the T1 dumps of three successive Keel cuts, deflate level 1. Cut 3, 277 pages present in all three cuts and rewritten:
+
+| Anchor                    |     Bytes |
+| ------------------------- | --------: |
+| none                      | 6,282,175 |
+| the previous cut (n-1)    |   558,112 |
+| the cut before that (n-2) | 1,129,096 |
+
+Cut 2, 324 rewritten pages: 7,352,477 bytes with no anchor and 818,934 with one.
+
+A shadow slot that has never been written has no anchor, so the first rewrite of every page is stored whole. `shadow: true` closes that gap: the first full write of a page also records its partner slot as a second directory entry on the same frame bytes, and the partner's first rewrite deltas against it. It costs no frame bytes and no rows, and compaction keeps the pair's frame shared. A page rewritten in consecutive cuts keeps the anchor of its own slot, which is the n-2 figure above, because an entry can only name frames of its own capsule. Re-pointing the free slot at each cut would need a reference across capsules and is not built.
+
+zstd at level 1 on the same dumps, in workerd: `zlib.zstdCompressSync` threw on 13 of 659 pages in cut 1 and on 2 pages in cuts 2 and 3, the same pages on every rep. The store falls back to deflate for those frames, and every page read back byte-identical after a flush and after a reopen. Stored size was 27.6 MB against 29.2 MB for deflate level 1, about 5% smaller.
+
+### Where a Commit Spends CPU (W1, Node, loaded host)
+
+The 350 pages of cut 2, 21.9 MiB, on Node 26 with the host's one-minute load near 8.8. Figures are `process.cpuUsage()` medians of three reps.
+
+| Phase                       | ms per MiB |
+| --------------------------- | ---------: |
+| `encodeDelta`               |        1.4 |
+| deflate level 1             |        5.2 |
+| deflate level 6             |       13.6 |
+| zstd level 1                |        2.0 |
+| inflate (per MiB out)       |        1.6 |
+| `decodeDelta` (per MiB out) |        0.3 |
+
+One whole commit of the 350 pages through `space()` and `flush()` took 134.7 ms of CPU into slot 1, which has no anchor and stores every page whole, with deflate level 1 alone costing 114.4 ms of it. The same pages into slot 0 with the cut 1 anchors took 120.0 ms and stored 1,221,827 bytes against 7,771,172. So the shadow option cuts stored bytes by 84% and CPU by 11%: the platform write, not the CPU, is where it pays. `encodeDelta` is about a fifth of the encode and deflate time. An allocation-free rewrite of it gained 14% on cell-shifted pages and nothing on in-place edits, so it was not kept.
+
+### Keel Slices on `space()` (paired chains, local workerd on a loaded Linux host)
+
+Eight five-cut chains of the loop workload through the worker in a pinned workerd under vitest, host load 4.5 to 4.7: Keel's native epoch tables (E, n = 3), the same pages through `space()` (S, n = 3), and two more E chains as a control. Replies were identical in every chain.
+
+| Slice | Rows E | Rows S | Bytes stored E | Bytes stored S | Faults |
+| ----- | -----: | -----: | -------------: | -------------: | -----: |
+| 1     |     46 |      8 |      7,798,784 |      2,493,445 |      1 |
+| 2     |     17 |      3 |      1,114,112 |        290,862 |     28 |
+| 3     |     15 |      3 |        983,040 |          3,521 |     28 |
+| 4     |     15 |      3 |        917,504 |          1,347 |     28 |
+| 5     |     15 |      3 |        983,040 |          3,988 |     28 |
+
+With `shadow: true` slice 2 stored 3,638 bytes (one chain) and the chain total fell from 2.79 MB to 2.51 MB. After the first slice, wall time was 150 to 190 ms in both arms, almost all of it boot and PHP, and the commit read 1 to 31 ms in arm S and 5 to 63 ms in arm E on the trace clock. The two arms are not separable by time: the E-against-E control pair differed by 48 ms of wall and 140 ms of CPU, more than the gap between the arms. The trace clock moves only across an await and the loop's PHP runs synchronously, so these are local, not deployed, figures. The platform's `cpuTime` for a deployed slice was not read.
+
 ### Keel-Shaped Paging (E6, Node, synthetic heap)
 
 A synthetic Zend-shaped heap of 64 KiB pages ran 4 cuts at 512 frames: 107 MiB of heap, 15,564 dirty evictions and 32,239 faults. It deflates 2.6x per page, below the 3.2x to 4.5x Folio read on real PHP heaps, so it is conservative.
@@ -329,11 +374,12 @@ pool. Deployed durability and latency remain unmeasured for format 3.
 1. **E9 deployed.** Coalescing needs the implicit-transaction boundary read on a deployed object before `DURABLEDB_COALESCE` is on anywhere that matters.
 2. **E0b against the shipped schema.** Rows per write must be read on the worker's `WITHOUT ROWID` bins.
 3. **Capsule commit latency deployed.** A capsule near the 2 MiB record carries the 58 ms commit the 2 MiB BLOB read.
-4. **CPU.** `#freeSlot` and `#recount` walk the index on every capsule write. Keel's eviction path decodes an anchor frame per page.
+4. **CPU.** `#freeSlot` and `#recount` walk the index on every capsule write, and compaction, `open()` and a rollback walk it too. Measured on Bun with in-memory SQL on a busy laptop (load about 6), 4 KiB pages, a 400-page rewrite, medians of five: a commit took 1.0, 3.5 and 12.8 ms at 2,000, 20,000 and 100,000 stored pages, a rollback 1.8, 6.6 and 17.8 ms, and `open()` 2.1, 3.9 and 16.2 ms. An empty flush took 0.0 ms at every size. The walks are left as they are. Keel's eviction path decodes an anchor frame per page.
 5. **A no-delta or raw-frame mode for binary domains** where rows are not binding.
 6. **Conversion between formats.** A format 2 store stays format 2. Reverse, then forward with `DURABLEDB_STORE=capsules`, is the only path.
 7. **Shadow mode** compares a page store only.
-8. **Worker wiring.** Keel's `EpochPageStore` on `space()`, the journal on a packed table, and fills under `hold()` are not built.
+8. **Deployed slices.** Keel's pages on `space()` have run only in local workerd. The platform `cpuTime` of a deployed slice is not read.
+9. **A reference across capsules.** It would let the free slot anchor on the committed slot's content after every cut, so a page rewritten in consecutive cuts deltas against the previous cut and not the one before it (a 2x gap on cut 3). It needs a format change and new liveness rules for the frames it names.
 
 ## Platform Limits
 
