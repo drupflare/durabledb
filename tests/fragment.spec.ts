@@ -5857,5 +5857,61 @@ describe('one database for every caller', () => {
 				[{ name: 'r1' }]
 			);
 		});
+
+		it('reads and writes sqlite_sequence of a packed AUTOINCREMENT table through the facade', async () => {
+			const { obj } = await packedSite(new DatabaseSync(':memory:'));
+			obj.sql.exec('CREATE TABLE node (nid INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT)');
+			obj.sql.exec("INSERT INTO node (title) VALUES ('a')");
+			obj.sql.exec("INSERT INTO node (title) VALUES ('b')");
+			obj.sql.exec('DELETE FROM node WHERE nid = 2');
+			expect(obj.sql.exec('SELECT name, seq FROM sqlite_sequence').toArray()).toEqual([
+				{ name: 'node', seq: 2 }
+			]);
+			obj.sql.exec("UPDATE sqlite_sequence SET seq = 9 WHERE name = 'node'");
+			obj.sql.exec("INSERT INTO node (title) VALUES ('c')");
+			expect(obj.sql.exec("SELECT nid FROM node WHERE title = 'c'").toArray()).toEqual([
+				{ nid: 10 }
+			]);
+		});
+
+		it('keeps sqlite_sequence of a native AUTOINCREMENT table on the native engine', async () => {
+			const { obj } = await packedSite(new DatabaseSync(':memory:'));
+			obj.sql.exec('CREATE TABLE cfw_seq (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)');
+			obj.sql.exec("INSERT INTO cfw_seq (v) VALUES ('a')");
+			expect(obj.sql.exec('SELECT name, seq FROM sqlite_sequence').toArray()).toEqual([
+				{ name: 'cfw_seq', seq: 1 }
+			]);
+			expect(obj.fragment!.stats().engineStarted).toBe(false);
+		});
+
+		it('picks the sqlite_sequence of the table a statement names when both engines have one', async () => {
+			const { obj } = await packedSite(new DatabaseSync(':memory:'));
+			obj.sql.exec('CREATE TABLE cfw_seq (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)');
+			obj.sql.exec("INSERT INTO cfw_seq (v) VALUES ('a')");
+			obj.sql.exec('CREATE TABLE node (nid INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT)');
+			obj.sql.exec("INSERT INTO node (title) VALUES ('a')");
+			obj.sql.exec("INSERT INTO node (title) VALUES ('b')");
+			const seq = (name: string) =>
+				obj.sql.exec('SELECT seq FROM sqlite_sequence WHERE name = ?', name).toArray();
+			expect(seq('node')).toEqual([{ seq: 2 }]);
+			expect(seq('cfw_seq')).toEqual([{ seq: 1 }]);
+			obj.sql.exec("UPDATE sqlite_sequence SET seq = 9 WHERE name = 'cfw_seq'");
+			expect(seq('cfw_seq')).toEqual([{ seq: 9 }]);
+			expect(seq('node')).toEqual([{ seq: 2 }]);
+		});
+
+		it('reports the columns of an implicit unique index on a packed table', async () => {
+			const { obj } = await packedSite(new DatabaseSync(':memory:'));
+			obj.sql.exec('CREATE TABLE ui (path TEXT UNIQUE, owner TEXT)');
+			obj.sql.exec('CREATE TABLE pair (a TEXT, b TEXT, UNIQUE (a, b))');
+			expect(obj.sql.exec('PRAGMA index_info("sqlite_autoindex_ui_1")').toArray()).toEqual([
+				{ seqno: 0, cid: 0, name: 'path' }
+			]);
+			const native = new DatabaseSync(':memory:');
+			native.exec('CREATE TABLE pair (a TEXT, b TEXT, UNIQUE (a, b))');
+			expect(obj.sql.exec('PRAGMA index_xinfo("sqlite_autoindex_pair_1")').toArray()).toEqual(
+				native.prepare('PRAGMA index_xinfo("sqlite_autoindex_pair_1")').all()
+			);
+		});
 	});
 });

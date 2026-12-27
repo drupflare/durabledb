@@ -49,9 +49,11 @@ const PACKED_VFS = 'durabledb-packed';
 const TABLES_KEY = 'tables';
 const TABLES_UPSERT =
 	'INSERT INTO __ddb_meta(k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v';
+// statements name the implicit indexes, and sqlite_sequence says whether the engine has counters
 const SCHEMA_OBJECTS =
-	'SELECT type, name, 0 AS tmp FROM sqlite_master WHERE substr(name, 1, 7) <> ' +
-	"'sqlite_' UNION ALL SELECT type, name, 1 FROM sqlite_temp_master " +
+	"SELECT type, name, 0 AS tmp FROM sqlite_master WHERE substr(name, 1, 7) <> 'sqlite_' " +
+	"OR name = 'sqlite_sequence' OR substr(name, 1, 17) = 'sqlite_autoindex_' " +
+	'UNION ALL SELECT type, name, 1 FROM sqlite_temp_master ' +
 	"WHERE substr(name, 1, 7) <> 'sqlite_'";
 const DDL = new Set(['create', 'drop', 'alter']);
 const MASTER_TABLES = new Set([
@@ -492,6 +494,8 @@ export class FragmentRuntime {
 	// temp tables and views, and index and trigger names, of the open packed handle
 	#temps = new Set<string>();
 	#objects = new Set<string>();
+	// whether the packed engine has a sqlite_sequence table
+	#sequence = false;
 	#tablesDirty = false;
 	// a flush that failed in a microtask, reported by the next packed statement
 	#lost: Error | null = null;
@@ -921,6 +925,10 @@ export class FragmentRuntime {
 			if (this.#internal === 0) this.#lastEngine = hit;
 			return hit;
 		}
+		if (reads(sql, SEQUENCE_TABLES)) {
+			const side = this.#sequenceSide(sql, bindings);
+			if (side !== null) return side;
+		}
 		// the counters belong to the engine that ran the last caller write, whoever asks
 		if (this.#lastWrite !== null && shape.counters.length > 0) return this.#lastWrite;
 		if (this.origin !== 'packed') return 'native';
@@ -928,6 +936,22 @@ export class FragmentRuntime {
 		if (reads(sql, MASTER_TABLES)) return 'packed';
 		if (this.#lastEngine !== null) return this.#lastEngine;
 		return reads(sql, SEQUENCE_TABLES) ? 'packed' : 'native';
+	}
+
+	// each engine keeps its own sqlite_sequence, so the table a statement names picks the side
+	#sequenceSide(sql: string, bindings: unknown[]): Side | null {
+		const packed = new Set([...this.#tables()].map((name) => name.toLowerCase()));
+		const literals = [...sql.matchAll(/'((?:[^']|'')*)'/g)].map((match) => match[1]);
+		const prefix = this.#opts.nativePrefix.toLowerCase();
+		for (const value of [...bindings, ...literals]) {
+			if (typeof value !== 'string') continue;
+			const name = value.toLowerCase();
+			if (packed.has(name)) return 'packed';
+			if (name.startsWith(prefix)) return 'native';
+		}
+		// no table named: the packed counters are the only ones when native has none
+		const native = "SELECT count(*) AS n FROM sqlite_master WHERE name = 'sqlite_sequence'";
+		return this.#sequence && this.#nativeCount(native) === 0 ? 'packed' : null;
 	}
 
 	// total_changes() sums both engines minus the store's own writes; the others are the caller's last write
@@ -1535,6 +1559,7 @@ export class FragmentRuntime {
 		this.#shadow?.resetTables();
 		this.#shadowPacked = null;
 		this.#objects = new Set();
+		this.#sequence = false;
 		this.#tablesDirty = false;
 		if (engine === null || db === null) return;
 		try {
@@ -1590,12 +1615,15 @@ export class FragmentRuntime {
 		const packed = new Set<string>();
 		const temps = new Set<string>();
 		const objects = new Set<string>();
+		let sequence = false;
 		for (const row of engine.exec(db, SCHEMA_OBJECTS).rows) {
 			const name = String(row.name);
-			if (row.type !== 'table' && row.type !== 'view') objects.add(name);
+			if (name === 'sqlite_sequence') sequence = true;
+			else if (row.type !== 'table' && row.type !== 'view') objects.add(name);
 			else if (row.tmp === 1) temps.add(name);
 			else packed.add(name);
 		}
+		this.#sequence = sequence;
 		this.#packed = packed;
 		this.#temps = temps;
 		this.#objects = objects;
