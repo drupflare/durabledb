@@ -160,6 +160,17 @@ export type SqlBindings = unknown[] | Record<string, unknown> | null;
  * entering there corrupts PHP globals. Measured without the gate: 11 of 12
  * concurrent two-phase requests corrupted.
  */
+/** result fields a client may ask to leave out, since each value also arrives in `rows` */
+const OMITTABLE: readonly string[] = ['columns', 'values'];
+
+/** One statement result without the fields a request said it does not read. */
+function trimmed<T>(result: T, omit: unknown): T {
+	if (!Array.isArray(omit) || result === null || typeof result !== 'object') return result;
+	const out = { ...(result as Record<string, unknown>) };
+	for (const name of OMITTABLE) if (omit.includes(name)) delete out[name];
+	return out as T;
+}
+
 export class SiteDurableObject {
 	ctx: DurableObjectState;
 	env: SiteEnv;
@@ -385,8 +396,15 @@ export class SiteDurableObject {
 		module.cfwSqlTxn = (reqJson: string) =>
 			withMask(() => {
 				try {
+					const req = decode(JSON.parse(reqJson)) as TxnRequest & { omit?: unknown };
+					const result = this.execTxn(req);
+					if (!result.ok) return JSON.stringify(encode(result));
 					return JSON.stringify(
-						encode(this.execTxn(decode(JSON.parse(reqJson)) as TxnRequest))
+						encode({
+							ok: true,
+							results: result.results.map((r) => trimmed(r, req.omit)),
+							readResult: trimmed(result.readResult, req.omit)
+						})
 					);
 				} catch (e: any) {
 					return JSON.stringify(encode({ ok: false, error: String(e?.message ?? e) }));
@@ -394,12 +412,14 @@ export class SiteDurableObject {
 			});
 		module.cfwSqlExec = (sqlJson: string) =>
 			withMask(() => {
-				const { sql, params } = decode(JSON.parse(sqlJson)) as {
+				const { sql, params, omit } = decode(JSON.parse(sqlJson)) as {
 					sql: string;
 					params?: SqlBindings;
+					omit?: unknown;
 				};
 				try {
-					return JSON.stringify(encode({ ok: true, ...this.execSql(sql, params ?? []) }));
+					const result = trimmed(this.execSql(sql, params ?? []), omit);
+					return JSON.stringify(encode({ ok: true, ...result }));
 				} catch (e: any) {
 					// surface the SQLite message; Drupal maps it to a DatabaseException
 					return JSON.stringify(encode({ ok: false, error: String(e?.message ?? e) }));

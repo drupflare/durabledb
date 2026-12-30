@@ -337,6 +337,25 @@ describe('the wiring: the SQL bridge in src/do-sqlite.ts', () => {
 		resetMask();
 	});
 
+	it('leaves out only the fields a request says it does not read', () => {
+		const result = { columns: ['a'], values: [[1]], rows: [{ a: 1 }] };
+		const bridge = installBridge.call(
+			{
+				execSql: () => result,
+				execTxn: () => ({ ok: true, results: [result], readResult: result })
+			},
+			{}
+		);
+		const omit = ['columns', 'values', 'rows'];
+		const exec = (req: object) => JSON.parse(bridge.cfwSqlExec(JSON.stringify(req)));
+		const rows = [{ a: 1 }];
+
+		expect(exec({ sql: 'SELECT 1', params: [] })).toEqual({ ok: true, ...result });
+		expect(exec({ sql: 'SELECT 1', params: [], omit })).toEqual({ ok: true, rows });
+		const txn = JSON.parse(bridge.cfwSqlTxn(JSON.stringify({ statements: [], omit })));
+		expect(txn).toEqual({ ok: true, results: [{ rows }], readResult: { rows } });
+	});
+
 	it('masks both host calls, unmasks between them, and unmasks on a failure', () => {
 		const vm = fakeVm();
 		configureMask({ vm, dev: true });
