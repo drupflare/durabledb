@@ -101,6 +101,11 @@ export interface SiteEnv {
 
 /** One statement's result, in the shape a PDO statement yields. */
 export interface ExecSqlResult {
+	/** column names in select order; present even when the result has no rows */
+	columns: string[];
+	/** row values by position, aligned with `columns`; duplicate names stay distinct here */
+	values: SqlStorageValue[][];
+	/** `values` keyed by column name; a duplicate name keeps its last column */
 	rows: Record<string, SqlStorageValue>[];
 	rowsRead: number;
 	rowsWritten: number;
@@ -274,9 +279,16 @@ export class SiteDurableObject {
 		this.queryCount++;
 		const { text, values } = toPositional(sql, params);
 		const cursor = this.sql.exec(text, ...values.map(bindable));
-		// toArray() must be called before another exec() on the same statement;
-		// the cursor is a live iterator, not a snapshot
-		const rows = cursor.toArray();
+		// the cursor is a live iterator, not a snapshot: drain it once, before another exec()
+		const grid = Array.from(cursor.raw<SqlStorageValue[]>());
+		const columns = cursor.columnNames;
+		const rows = grid.map(
+			(row) =>
+				Object.fromEntries(columns.map((name, i) => [name, row[i]])) as Record<
+					string,
+					SqlStorageValue
+				>
+		);
 		// Accumulated because rows-written is the free plan's BINDING meter, not CPU:
 		// 100k/day against ~18 rows per fill caps a site at roughly 5,555 fills a day,
 		// and every setAlarm() spends one more. Nothing was counting it.
@@ -292,6 +304,8 @@ export class SiteDurableObject {
 			};
 		}
 		return {
+			columns,
+			values: grid,
 			rows,
 			rowsRead: cursor.rowsRead,
 			rowsWritten: cursor.rowsWritten,

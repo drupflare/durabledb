@@ -485,7 +485,14 @@ class FakeSql {
 }
 
 function cursor(rows: Record<string, unknown>[], rowsRead: number, rowsWritten: number) {
-	return { toArray: () => rows, rowsRead, rowsWritten };
+	const columnNames = Object.keys(rows[0] ?? {});
+	return {
+		toArray: () => rows,
+		columnNames,
+		raw: () => rows.map((r) => columnNames.map((c) => r[c]))[Symbol.iterator](),
+		rowsRead,
+		rowsWritten
+	};
 }
 
 interface FakeCtx {
@@ -539,6 +546,70 @@ function siteObject(env: Partial<SiteEnv> = {}) {
 
 const post = (path: string, body: unknown) =>
 	new Request(`https://site.test${path}`, { method: 'POST', body: JSON.stringify(body) });
+
+describe('execSql result shape', () => {
+	/** a site whose statement cursor carries explicit column names, as ctx.storage.sql does */
+	function siteReturning(columnNames: string[], values: unknown[][]) {
+		// the constructor runs its own setup queries; the shaped result is only for the test's statement
+		let armed = false;
+		const sql = {
+			exec(text: string) {
+				if (!armed) return cursor([], 0, 0);
+				if (/last_insert_rowid|changes\(\)/.test(text)) return cursor([{ v: 0 }], 1, 0);
+				return {
+					columnNames,
+					raw: () => values[Symbol.iterator](),
+					rowsRead: values.length,
+					rowsWritten: 0
+				};
+			}
+		};
+		const site = new SiteDurableObject({ storage: { sql } } as unknown as DurableObjectState, {
+			ASSETS: {} as Fetcher
+		});
+		armed = true;
+		return site;
+	}
+
+	it('keeps duplicate column names distinct in values and columns', () => {
+		const site = siteReturning(['a', 'a'], [[1, 2]]);
+		const result = site.execSql('SELECT 1 AS a, 2 AS a');
+		expect(result.columns).toEqual(['a', 'a']);
+		expect(result.values).toEqual([[1, 2]]);
+	});
+
+	it('keeps rows keyed by name, so a duplicate name keeps its last column', () => {
+		const site = siteReturning(['a', 'a'], [[1, 2]]);
+		expect(site.execSql('SELECT 1 AS a, 2 AS a').rows).toEqual([{ a: 2 }]);
+	});
+
+	it('reports column names for an empty result, which has no row to read them from', () => {
+		const site = siteReturning(['name'], []);
+		const result = site.execSql('SELECT name FROM t WHERE 0');
+		expect(result.columns).toEqual(['name']);
+		expect(result.values).toEqual([]);
+		expect(result.rows).toEqual([]);
+	});
+
+	it('answers values by position, with null kept as null', () => {
+		const site = siteReturning(
+			['id', 'note'],
+			[
+				[7, null],
+				[8, 'x']
+			]
+		);
+		const result = site.execSql('SELECT id, note FROM t');
+		expect(result.values).toEqual([
+			[7, null],
+			[8, 'x']
+		]);
+		expect(result.rows).toEqual([
+			{ id: 7, note: null },
+			{ id: 8, note: 'x' }
+		]);
+	});
+});
 
 describe('execSql', () => {
 	it('hands ctx.storage.sql positional bindings, never named ones', () => {
