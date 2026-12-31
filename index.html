@@ -175,7 +175,7 @@ a wrapper. Any other value crosses in a tagged envelope:</p>
 <tbody>
 <tr>
 <td><code>{__t: 'i', v: '1780000000000'}</code></td>
-<td>integer outside 32-bit range</td>
+<td>integer outside 32-bit range, and a PHP integer past 2^53</td>
 </tr>
 <tr>
 <td><code>{__t: 'n', v: '1.5e300'}</code></td>
@@ -187,7 +187,7 @@ a wrapper. Any other value crosses in a tagged envelope:</p>
 </tr>
 <tr>
 <td><code>{__t: 'b', v: '&lt;base64&gt;'}</code></td>
-<td>bytes</td>
+<td>bytes, and PHP strings that are not UTF-8</td>
 </tr>
 <tr>
 <td><code>{__t: 'u'}</code></td>
@@ -218,7 +218,7 @@ it writes, whatever the BLOB's size. Logical rows and index entries inside the e
 the bill.</p>
 <p>On the two fixtures measured on deployed objects, packed mode billed about 5 and 8.5 times fewer rows
 than native. Each fixture had two runs per arm. See <a href="documents/TECHNICAL_REPORT.html">TECHNICAL_REPORT.md</a>.</p>
-<p>Packed mode is opt-in. Its open items are listed in <a href="documents/TECHNICAL_REPORT.html">TECHNICAL_REPORT.md</a>.
+<p>Packed mode is off by default in the library: an unset <code>DURABLEDB_FRAGMENT</code> runs native. The Worker turns it on by default, and <code>DURABLEDB_FRAGMENT=0</code> is its kill switch. Its open items are listed in <a href="documents/TECHNICAL_REPORT.html">TECHNICAL_REPORT.md</a>.
 Setup and operation are in <a href="documents/ADVANCED_USAGE.html">ADVANCED_USAGE.md</a>.</p>
 <h3 id="environment" class="tsd-anchor-link">Environment<a href="#environment" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <table>
