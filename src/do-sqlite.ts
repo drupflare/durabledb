@@ -275,6 +275,10 @@ export class SiteDurableObject {
 	 * takes only positional bindings.
 	 */
 	execSql(sql: string, params?: SqlBindings): ExecSqlResult {
+		// the codec sends text that is not UTF-8 as bytes, which a statement cannot be
+		if (typeof sql !== 'string') {
+			throw new TypeError('SQL text is not valid UTF-8; bind binary values as parameters');
+		}
 		const frag = this.fragment;
 		if (frag === undefined) return this.runSql(sql, params);
 		const prev = frag.origin;

@@ -228,6 +228,9 @@ if (!function_exists('pw_decode')) {
 	 */
 	function pw_encode($v, $depth = 0) {
 		if ($depth > 32) { return $v; }
+		// json_encode rounds wide ints through JSON.parse and fails on non-UTF-8 bytes
+		if (is_int($v) && abs($v) > 9007199254740991) { return ['__t' => 'i', 'v' => (string) $v]; }
+		if (is_string($v) && preg_match('//u', $v) !== 1) { return ['__t' => 'b', 'v' => base64_encode($v)]; }
 		if (is_string($v)) { return $v; }
 		if (is_float($v)) {
 			if (is_nan($v)) { return ['__t' => 'n', 'v' => 'NaN']; }

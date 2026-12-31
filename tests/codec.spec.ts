@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { codecGuard, decode, encode } from '../src/codec.js';
+import { codecGuard, decode, encode, PHP_CODEC } from '../src/codec.js';
 
 /**
  * Ported from `scripts/test-codec.mjs` (43 hand-rolled assertions).
@@ -229,5 +230,49 @@ describe('codecGuard', () => {
 			'version',
 			'widen'
 		]);
+	});
+});
+
+/** runs a PHP body after the codec and decodes what it printed with the JS half */
+const phpRoundTrip = (body: string): unknown => {
+	const out = execFileSync('php', ['-r', `${PHP_CODEC}\n${body}`], { encoding: 'utf8' });
+	return decode(JSON.parse(out));
+};
+
+const hasPhp = (() => {
+	try {
+		execFileSync('php', ['-v'], { stdio: 'ignore' });
+		return true;
+	} catch {
+		return false;
+	}
+})();
+
+describe.skipIf(!hasPhp)('codec: the PHP half', () => {
+	// json_encode prints an integer past 2^53 as digits, and JSON.parse rounds them
+	it('sends an integer past 2^53 exactly', () => {
+		expect(phpRoundTrip('echo json_encode(pw_encode(9007199254740993));')).toBe(
+			9007199254740993n
+		);
+	});
+
+	// json_encode returns false for bytes that are not UTF-8, so the whole payload was lost
+	it('sends bytes that are not UTF-8 as a BLOB', () => {
+		expect(phpRoundTrip('echo json_encode(pw_encode(chr(255) . chr(0)));')).toEqual(
+			new Uint8Array([255, 0])
+		);
+	});
+
+	it('leaves a float 1.0 arriving as 1', () => {
+		expect(phpRoundTrip('echo json_encode(pw_encode(1.0));')).toBe(1);
+	});
+
+	it('leaves valid UTF-8 and digit strings as strings', () => {
+		expect(
+			phpRoundTrip("echo json_encode(pw_encode(['a' => 'h\u{e9}llo', 'b' => '007']));")
+		).toEqual({
+			a: 'h\u{e9}llo',
+			b: '007'
+		});
 	});
 });

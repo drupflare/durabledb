@@ -590,6 +590,12 @@ describe('execSql result shape', () => {
 		return site;
 	}
 
+	it('says why SQL text that arrived as bytes cannot run', () => {
+		const site = siteReturning(['a'], [[1]]);
+		const bytes = new Uint8Array([83, 0xff]) as unknown as string;
+		expect(() => site.execSql(bytes)).toThrow('SQL text is not valid UTF-8');
+	});
+
 	it('keeps duplicate column names distinct in values and columns', () => {
 		const site = siteReturning(['a', 'a'], [[1, 2]]);
 		const result = site.execSql('SELECT 1 AS a, 2 AS a');
