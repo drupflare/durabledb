@@ -169,13 +169,13 @@ A JavaScript `number` above 2^53 has already lost precision before any database 
 `encode` and `decode` are exact inverses. A value that both sides represent exactly crosses without
 a wrapper. Any other value crosses in a tagged envelope:
 
-| Envelope                         | Carries                                |
-| -------------------------------- | -------------------------------------- |
-| `{__t: 'i', v: '1780000000000'}` | integer outside 32-bit range           |
-| `{__t: 'n', v: '1.5e300'}`       | non-finite or precision-risky float    |
-| `{__t: 'd', v: '1780000000000'}` | `Date`                                 |
-| `{__t: 'b', v: '<base64>'}`      | bytes                                  |
-| `{__t: 'u'}`                     | `undefined`, which PHP has no word for |
+| Envelope                         | Carries                                                   |
+| -------------------------------- | --------------------------------------------------------- |
+| `{__t: 'i', v: '1780000000000'}` | integer outside 32-bit range, and a PHP integer past 2^53 |
+| `{__t: 'n', v: '1.5e300'}`       | non-finite or precision-risky float                       |
+| `{__t: 'd', v: '1780000000000'}` | `Date`                                                    |
+| `{__t: 'b', v: '<base64>'}`      | bytes, and PHP strings that are not UTF-8                 |
+| `{__t: 'u'}`                     | `undefined`, which PHP has no word for                    |
 
 The PHP side runs the `long64` build: 64-bit `zend_long` on 32-bit pointers, so `PHP_INT_SIZE` is 8.
 The codec still wraps integers at the 32-bit boundary. An integer between 2^31 and 2^53 therefore
@@ -212,7 +212,7 @@ the bill.
 On the two fixtures measured on deployed objects, packed mode billed about 5 and 8.5 times fewer rows
 than native. Each fixture had two runs per arm. See [TECHNICAL_REPORT.md](TECHNICAL_REPORT.md).
 
-Packed mode is opt-in. Its open items are listed in [TECHNICAL_REPORT.md](TECHNICAL_REPORT.md).
+Packed mode is off by default in the library: an unset `DURABLEDB_FRAGMENT` runs native. The Worker turns it on by default, and `DURABLEDB_FRAGMENT=0` is its kill switch. Its open items are listed in [TECHNICAL_REPORT.md](TECHNICAL_REPORT.md).
 Setup and operation are in [ADVANCED_USAGE.md](ADVANCED_USAGE.md).
 
 ### Environment
